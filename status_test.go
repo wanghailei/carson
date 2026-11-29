@@ -469,11 +469,13 @@ func TestTwoPiSessionsAreToldApart(t *testing.T) {
 	}
 }
 
-// Non-UUID session IDs with hyphens (such as CARSON_SESSION=marktone-release-worker-3) are kept whole rather than truncated.
+// Non-UUID session IDs with hyphens (even starting with eight hex characters) are kept whole rather than truncated.
 func TestNonUUIDSessionIDIsNotTruncated(t *testing.T) {
-	got := ownerName(Record{Harness: "session", Session: "marktone-release-worker-3"})
-	if got != "session marktone-release-worker-3" {
-		t.Errorf("got %q; wanted full session ID", got)
+	for _, id := range []string{"marktone-release-worker-3", "deadbeef-release-worker-3"} {
+		got := ownerName(Record{Harness: "session", Session: id})
+		if got != "session "+id {
+			t.Errorf("for %q got %q; wanted full session ID", id, got)
+		}
 	}
 }
 

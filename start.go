@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // A task's name is lowercase words joined by hyphens; it names the branch and the worktree.
@@ -422,42 +423,45 @@ func (r *repository) pushMain() (string, error) {
 func (m Machine) ownerRecord(task string) (Record, string) {
 	record := Record{Task: task, Created: time.Now().UTC()}
 	if session := strings.TrimSpace(m.Env("CARSON_SESSION")); session != "" {
+		// Explicit CARSON_SESSION tracks ownership by session identity alone, without guessing which ancestor process represents the
+		// session's lifetime (a transient wrapper like timeout or mise exec would exit early and falsely mark a live session ended).
 		record.Harness, record.Session = "session", session
-		record.PID = m.nonShellAncestor()
+		return record, ""
+	}
+	type candidate struct {
+		harness, session string
+		pid, depth       int
+	}
+	var found []candidate
+	if session := m.Env("CLAUDE_CODE_SESSION_ID"); session != "" {
+		pid, _ := strconv.Atoi(m.Env("CLAUDE_PID"))
+		if pid <= 0 || m.above(pid) == 0 {
+			if ancestor := m.ancestor("claude"); ancestor > 0 {
+				pid = ancestor
+			}
+		}
+		found = append(found, candidate{"claude", session, pid, m.above(pid)})
+	}
+	if session := m.Env("PI_SESSION_ID"); session != "" {
+		pid := m.ancestor("pi")
+		found = append(found, candidate{"pi", session, pid, m.above(pid)})
+	}
+	if session := m.Env("CODEX_THREAD_ID"); session != "" {
+		pid := m.ancestor("codex")
+		found = append(found, candidate{"codex", session, pid, m.above(pid)})
+	}
+	if len(found) > 0 {
+		// A harness started inside another inherits the outer one's variables: the harness nearest above carson is the one running it.
+		best := found[0]
+		for _, c := range found[1:] {
+			if c.depth > 0 && (best.depth == 0 || c.depth < best.depth) {
+				best = c
+			}
+		}
+		record.Harness, record.Session, record.PID = best.harness, best.session, best.pid
 	} else {
-		type candidate struct {
-			harness, session string
-			pid, depth       int
-		}
-		var found []candidate
-		if session := m.Env("CLAUDE_CODE_SESSION_ID"); session != "" {
-			pid, _ := strconv.Atoi(m.Env("CLAUDE_PID"))
-			if pid <= 0 {
-				pid = m.ancestor("claude")
-			}
-			found = append(found, candidate{"claude", session, pid, m.above(pid)})
-		}
-		if session := m.Env("PI_SESSION_ID"); session != "" {
-			pid := m.ancestor("pi")
-			found = append(found, candidate{"pi", session, pid, m.above(pid)})
-		}
-		if session := m.Env("CODEX_THREAD_ID"); session != "" {
-			pid := m.ancestor("codex")
-			found = append(found, candidate{"codex", session, pid, m.above(pid)})
-		}
-		if len(found) > 0 {
-			// A harness started inside another inherits the outer one's variables: the harness nearest above carson is the one running it.
-			best := found[0]
-			for _, c := range found[1:] {
-				if c.depth > 0 && (best.depth == 0 || c.depth < best.depth) {
-					best = c
-				}
-			}
-			record.Harness, record.Session, record.PID = best.harness, best.session, best.pid
-		} else {
-			record.Harness = "terminal"
-			record.PID, _, _ = m.Processes.Process(m.PID)
-		}
+		record.Harness = "terminal"
+		record.PID, _, _ = m.Processes.Process(m.PID)
 	}
 	if record.PID <= 0 {
 		return record, "No process of its session could be found, so status will show this task's owner as unknown."
@@ -468,35 +472,6 @@ func (m Machine) ownerRecord(task string) (Record, string) {
 	}
 	record.Started = started
 	return record, ""
-}
-
-// nonShellAncestor is the nearest non-shell process above carson, or 0 when only shells stand between carson and PID 1. Skipping
-// one-shot command shells (sh, bash -c, zsh -c) lets CARSON_SESSION track the long-lived runner process above them.
-func (m Machine) nonShellAncestor() int {
-	pid := m.PID
-	for step := 0; step < 16; step++ {
-		parent, _, err := m.Processes.Process(pid)
-		if err != nil || parent <= 1 {
-			return 0
-		}
-		_, name, err := m.Processes.Process(parent)
-		if err != nil {
-			return 0
-		}
-		if !isShell(name) {
-			return parent
-		}
-		pid = parent
-	}
-	return 0
-}
-
-func isShell(command string) bool {
-	switch strings.TrimPrefix(command, "-") {
-	case "sh", "bash", "zsh", "dash", "ash", "ksh", "fish", "csh", "tcsh", "nu", "elvish":
-		return true
-	}
-	return false
 }
 
 // ancestor is the nearest process above carson running the command named, or 0 when there is none within reach.
@@ -531,14 +506,28 @@ func (m Machine) above(pid int) int {
 	return 0
 }
 
-// observableOwner refuses a terminal owner whose shell process or start time could not be observed: because terminal ownership is
-// checked only by PID and start time, such a record would leave the task permanently unmanageable by its creator and unadoptable by
-// anyone else. Harness sessions are matched by session ID, so they still proceed.
+// observableOwner refuses an invalid session ID (non-UTF-8 or control characters, which JSON or single-line output would alter) and
+// refuses a terminal owner whose shell process or start time could not be observed, which would leave the task permanently unmanageable.
 func observableOwner(record Record, unobserved, command string) error {
+	if record.Harness != "terminal" && !validSessionID(record.Session) {
+		return refuse(refused, "the session ID is not valid printable UTF-8 text; set a clean session ID and run %s again.", command)
+	}
 	if record.Harness == "terminal" && (record.PID <= 0 || record.Started == "") {
 		return refuse(failed, "your terminal process could not be observed (%s), so the task could not be managed afterwards. Nothing was changed; run %s again once ps can observe it.", strings.TrimSuffix(unobserved, "."), command)
 	}
 	return nil
+}
+
+func validSessionID(session string) bool {
+	if session == "" || !utf8.ValidString(session) {
+		return false
+	}
+	for _, r := range session {
+		if r < 0x20 || r == 0x7f {
+			return false
+		}
+	}
+	return true
 }
 
 // ownerName names a record's owner: "Claude session 4e7a91d2-a065", "session marktone-release-worker-3", or "a terminal, process 800".
@@ -553,15 +542,19 @@ func ownerName(record Record) string {
 	}
 }
 
-// shortSession abbreviates UUID-shaped session identities to their first two groups ("9cb74d03-a065") while keeping human-readable or
-// custom hyphenated session IDs intact.
+// shortSession abbreviates hex UUID-shaped session identities (3+ all-hex groups starting with 8 hex digits) to their first two groups
+// ("9cb74d03-a065"), keeping custom or human-readable hyphenated session IDs intact even if they start with eight hex characters.
 func shortSession(session string) string {
-	first, rest, found := strings.Cut(session, "-")
-	if !found || len(first) != 8 || !isHex(first) {
+	parts := strings.Split(session, "-")
+	if len(parts) < 3 || len(parts[0]) != 8 {
 		return session
 	}
-	second, _, _ := strings.Cut(rest, "-")
-	return first + "-" + second
+	for _, part := range parts {
+		if !isHex(part) {
+			return session
+		}
+	}
+	return parts[0] + "-" + parts[1]
 }
 
 func isHex(text string) bool {

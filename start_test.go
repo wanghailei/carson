@@ -273,71 +273,79 @@ func TestStartUnderCodexInsidePiRecordsCodex(t *testing.T) {
 	}
 }
 
-// A harness declaring CARSON_SESSION skips one-shot shells (bash -c) to track the living host process above them: after the one-shot
-// shell exits, other sessions still see the task as live, the same CARSON_SESSION lands it from a new shell, and once the host process
-// exits another session can adopt it.
-func TestStartWithCarsonSessionSurvivesOneShotShells(t *testing.T) {
+// A harness declaring CARSON_SESSION tracks ownership by session identity alone, without guessing an ancestor PID (so a transient
+// wrapper such as timeout exiting after the command never makes a live session adoptable); the same CARSON_SESSION lands and removes
+// the task from any later shell, while other sessions cannot adopt it.
+func TestStartWithCarsonSessionSurvivesTransientWrappersAndOneShotShells(t *testing.T) {
 	f := newFixture(t)
-	agentAlive := customTree{
-		started: map[int]string{700: "Wed Sep 30 08:00:00 2026", 800: "Wed Sep 30 08:30:00 2026"},
+	wrapped := customTree{
+		started: map[int]string{700: "Wed Sep 30 08:00:00 2026", 750: "Wed Sep 30 08:29:00 2026", 800: "Wed Sep 30 08:30:00 2026"},
 		tree: map[int]struct {
 			ppid    int
 			command string
-		}{900: {800, "carson"}, 800: {700, "bash"}, 700: {1, "agent-runner"}},
+		}{900: {800, "carson"}, 800: {750, "sh"}, 750: {700, "timeout"}, 700: {1, "agent-runner"}},
 	}
 	env := environment{"CARSON_SESSION": "marktone-release-worker-3"}
-	out, code := f.runIn(env, f.local, agentAlive, "start", "fix-login")
+	out, code := f.runIn(env, f.local, wrapped, "start", "fix-login")
 	expectCode(t, code, 0)
 	if !strings.Contains(out, "owned by session marktone-release-worker-3.") {
 		t.Errorf("unexpected owner in start output:\n%s", out)
 	}
 	dir := f.taskFolder("fix-login")
 	record := f.readRecord(dir)
-	if record.Harness != "session" || record.Session != "marktone-release-worker-3" || record.PID != 700 {
+	if record.Harness != "session" || record.Session != "marktone-release-worker-3" || record.PID != 0 {
 		t.Errorf("owner record: %+v", record)
 	}
-	// One-shot shell 800 has exited; agent-runner 700 is still alive, and a new one-shot shell 801 runs the next command.
-	afterShellExited := customTree{
+	// Both the one-shot shell (800) and the transient timeout wrapper (750) have exited; another session still cannot steal the task.
+	afterWrapperExited := customTree{
 		started: map[int]string{700: "Wed Sep 30 08:00:00 2026", 801: "Wed Sep 30 08:31:00 2026", 4121: "Wed Sep 30 09:00:00 2026"},
 		tree: map[int]struct {
 			ppid    int
 			command string
 		}{900: {801, "carson"}, 801: {700, "bash"}, 700: {1, "agent-runner"}},
 	}
-	// Another session cannot steal the live task.
-	out, code = f.runIn(inClaude, f.local, afterShellExited, "adopt", "fix-login")
+	out, code = f.runIn(inClaude, f.local, afterWrapperExited, "adopt", "fix-login")
 	expectCode(t, code, 2)
-	expectLine(t, out, "Not adopted: fix-login belongs to session marktone-release-worker-3, which is live")
+	expectLine(t, out, "Not adopted: fix-login belongs to session marktone-release-worker-3, whose state is unknown")
 	// The same CARSON_SESSION lands and removes from the new shell.
 	f.commit(dir, "work.txt")
-	out, code = f.runIn(env, dir, afterShellExited, "land", "fix-login")
+	out, code = f.runIn(env, dir, afterWrapperExited, "land", "fix-login")
 	expectCode(t, code, 0)
-	out, code = f.runIn(env, f.local, afterShellExited, "remove", "fix-login")
+	out, code = f.runIn(env, f.local, afterWrapperExited, "remove", "fix-login")
 	expectCode(t, code, 0)
 }
 
-// When CARSON_SESSION runs in a detached one-shot shell whose only ancestor is PID 1, no long-lived process is above it; carson leaves
-// PID unset (unknown rather than ended) so other sessions cannot adopt it while the owner can still land and remove it.
-func TestStartWithCarsonSessionInDetachedShellCannotBeStolen(t *testing.T) {
+// A stale CLAUDE_PID falls back to the real claude ancestor in the process tree, so a nearer claude running inside an outer codex
+// still records claude rather than the outer codex thread.
+func TestStartUnderClaudeWithStalePIDInsideCodexRecordsClaude(t *testing.T) {
 	f := newFixture(t)
-	detached := customTree{
-		started: map[int]string{800: "Wed Sep 30 08:30:00 2026", 4121: "Wed Sep 30 09:00:00 2026"},
+	procs := customTree{
+		started: map[int]string{600: "Wed Sep 30 07:00:00 2026", 700: "Wed Sep 30 08:00:00 2026", 800: "Wed Sep 30 08:30:00 2026"},
 		tree: map[int]struct {
 			ppid    int
 			command string
-		}{900: {800, "carson"}, 800: {1, "sh"}},
+		}{900: {800, "carson"}, 800: {700, "bash"}, 700: {600, "claude"}, 600: {1, "codex"}},
 	}
-	env := environment{"CARSON_SESSION": "ci-job-42"}
-	out, code := f.runIn(env, f.local, detached, "start", "fix-login")
+	env := environment{"CLAUDE_CODE_SESSION_ID": "9cb74d03-a065-48ca", "CLAUDE_PID": "99999", "CODEX_THREAD_ID": "019a0f10-aa18-73e7-9fc4-d1b7c9197b0d"}
+	out, code := f.runIn(env, f.local, procs, "start", "fix-login")
 	expectCode(t, code, 0)
-	expectLine(t, out, "No process of its session could be found, so status will show this task's owner as unknown.")
-	out, code = f.runIn(inClaude, f.local, claudeRunning, "adopt", "fix-login")
-	expectCode(t, code, 2)
-	expectLine(t, out, "Not adopted: fix-login belongs to session ci-job-42, whose state is unknown")
-	dir := f.taskFolder("fix-login")
-	f.commit(dir, "work.txt")
-	out, code = f.runIn(env, dir, detached, "land", "fix-login")
-	expectCode(t, code, 0)
+	if record := f.readRecord(f.taskFolder("fix-login")); record.Harness != "claude" || record.PID != 700 {
+		t.Errorf("owner record of Claude with stale CLAUDE_PID inside Codex: %+v\n%s", record, out)
+	}
+}
+
+// Invalid UTF-8 or control characters in CARSON_SESSION are refused before making any worktree, since JSON persistence would alter
+// invalid bytes and break sameOwner matching.
+func TestStartRefusesInvalidCarsonSessionID(t *testing.T) {
+	f := newFixture(t)
+	for _, bad := range []string{"bad\xffutf8", "line1\nline2"} {
+		out, code := f.runIn(environment{"CARSON_SESSION": bad}, f.local, claudeRunning, "start", "fix-login")
+		expectCode(t, code, 2)
+		expectLine(t, out, "Not started: the session ID is not valid printable UTF-8 text")
+		if f.exists(f.taskFolder("fix-login")) {
+			t.Errorf("worktree created for invalid CARSON_SESSION %q", bad)
+		}
+	}
 }
 
 // Bringing local main forward never overwrites what the main working tree holds that main does not: modified, untracked or ignored.
