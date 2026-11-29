@@ -203,7 +203,7 @@ func (r *repository) afterFailedAdd(m Machine, name, folder string, cause error)
 }
 
 // taskFolder is where a task's worktree goes: under ~/.worktrees, mirroring the repository's place, so never inside the main working
-// tree, which holds main and nothing else (rule 11.6).
+// tree, which holds main and nothing else.
 func (r *repository) taskFolder(home, task string) string {
 	place := strings.TrimPrefix(r.top, "/")
 	if strings.HasPrefix(r.top, home+"/") {

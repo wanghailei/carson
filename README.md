@@ -38,9 +38,7 @@ carson status       main, the main working tree, every task and whose it is
 
 ## Quickstart
 
-Download the build for your system — macOS or Linux, arm64 or amd64 — from the [releases](https://github.com/wanghailei/carson/releases), unpack it, and put `carson` on your PATH, for example in `~/.local/bin`. Carson needs `git` 2.39 or later, and `lsof` for `carson remove` and `carson abandon`: it ships with macOS, and on Linux is one package — `sudo pacman -S lsof` or your package manager's equal. A GitHub remote is used when it is there.
-
-For a standalone copy you can upgrade in one command, follow [Updating Carson](#updating-carson) before putting it on your PATH.
+Download the build for your system — macOS or Linux, arm64 or amd64 — from the [releases](https://github.com/wanghailei/carson/releases), or install and upgrade it with mise (`mise use -g github:wanghailei/carson`, `mise upgrade --bump github:wanghailei/carson`) or Homebrew. Carson needs `git` 2.39 or later, and `lsof` for `carson remove` and `carson abandon`: it ships with macOS, and on Linux is one package — `sudo pacman -S lsof` or your package manager's equal. A GitHub remote is used when it is there.
 
 ```
 $ carson start xyz
@@ -62,63 +60,12 @@ $ cd ~/code/notes && carson remove xyz
 | `carson start <task>` | Starts a task from the latest `main`, in its own worktree, owned by the session running it. In a repository with no commit yet, the task starts empty, and landing it makes `main`. |
 | `carson status` | Shows `main` against GitHub's, the main working tree, every task with its owner, and abandoned work. Changes nothing. |
 | `carson land <task>` | Lands a finished task on `main` and pushes `main` to GitHub. Runs from anywhere in the repository. |
-| `carson land <task> --preserved <commit>` | Lands using the full commit ID that preserves every authorised overlapping file in the main working tree. |
 | `carson remove <task>` | Removes a landed task's worktree and branch. Runs from outside the worktree. |
 | `carson abandon <task>` | Keeps an unfinished task's work, uncommitted files committed, on `abandoned/<task>`, and removes its worktree. |
 | `carson adopt <task>` | Makes a task yours: abandoned work, a branch left without a worktree, or the task of an agent that has ended. After the repository's folder has moved, it links the task's worktree back to the repository, whether or not the task was yours already. |
-| `carson update` | Updates a standalone installation to the latest stable release. No repository needed. |
 | `carson --version` | Says which version this is. |
 
 Exit codes: 0 done, as reported; 1 could not finish, and the message says what state things are left in; 2 refused.
-
-### Landing when local files overlap
-
-When an ordinary landing refuses because local files overlap, obtain permission from their owner or the person in charge before replacing them. In a separate worktree based on `main` or an ancestor, commit the exact bytes and Git modes of all and only the overlapping files that were authorised. Keep that commit on a local branch so the originals remain recoverable.
-
-Run `carson land <task> --preserved <commit>` with that commit's full ID. The overlap must consist of regular files present in both the preservation commit and the task tip. Carson checks that the contents and permissions still match the preservation commit, that no other overlap appeared, and that the main index has no staged changes. It leaves matching files in place, applies the reviewed versions of the other overlapping files, and then fast-forwards and pushes as usual. It stops for another review if updating the task changes its tip.
-
-### Updating Carson
-
-After the one-time standalone setup below, run `carson update` from any directory. Carson verifies the GitHub download, checks that the new binary runs, then switches to it. It tells you where the previous binary is. If you already have the latest release or a newer version, it changes nothing.
-
-If you installed Carson with mise, run `mise upgrade --bump github:wanghailei/carson` instead. If you used another package manager, use that manager to update Carson.
-
-**One-time standalone setup.** Download and unpack a [release](https://github.com/wanghailei/carson/releases) whose `carson --help` lists `update`. If `~/.local/bin/carson` already holds your old standalone copy, move it aside first so you can recover it. The setup does not take over an existing launcher.
-
-Run this from the unpacked folder:
-
-```sh
-(
-	set -eu
-	bin="$HOME/.local/bin"
-	store="$HOME/.local/share/carson"
-	if [ -e "$bin/carson" ] || [ -L "$bin/carson" ]; then
-		printf '%s\n' "$bin/carson already exists; this setup did not touch it." >&2
-		exit 1
-	fi
-	if [ -e "$store" ] || [ -L "$store" ]; then
-		printf '%s\n' "$store already exists; see the interrupted setup instructions below." >&2
-		exit 1
-	fi
-	if ! ./carson --help | grep -q 'carson update '; then
-		printf '%s\n' 'Run this from an unpacked Carson release that includes the update command.' >&2
-		exit 1
-	fi
-	mkdir -p "$bin" "${store%/*}"
-	mkdir -m 700 "$store"
-	mkdir -m 700 "$store/version-initial"
-	install -m 700 ./carson "$store/version-initial/carson"
-	ln -s version-initial/carson "$store/current"
-	ln -s "$store/current" "$bin/carson"
-	"$bin/carson" --version
-)
-```
-
-If setup was interrupted before the launcher was created, move the `~/.local/share/carson` folder from that attempt aside, then rerun the block. The setup leaves existing folders alone; don't move a folder you did not create for this setup.
-
-Make sure `~/.local/bin` is on your PATH, then use `carson update` for future upgrades.
-
-**The case this solves.** A standalone copy still reported `5.6.0` after `5.6.1` was published. It had no package manager and no command to upgrade it, so its user had to find, check and replace the binary by hand. The tests cover both upgrading in one command and keeping the previous binary if the download cannot be verified.
 
 ## Building from source
 
@@ -157,7 +104,7 @@ The real-world damage agents have done while working in shared git repositories.
 | | Scenario | Prevented by | Holds |
 |---|---|---|---|
 | S1 | Worked from an old `main`, overwriting newer work | Carson | Yes |
-| S2 | Damaged the main working tree, which everyone shares | AGT's gate, Carson | Yes for task landings: local overlaps refuse unless their authorised contents have been preserved |
+| S2 | Damaged the main working tree, which everyone shares | AGT's gate, Carson | Yes: Carson refuses any fast-forward that would overwrite local files in the main working tree |
 | S3 | Touched another agent's work | Carson | Yes |
 | S4 | Removed a worktree with a session inside it | Carson | Yes |
 | S5 | Lost its own unfinished work | Carson | Yes |
@@ -203,10 +150,10 @@ The tests named below pass: `bin/check` ran all 241 of Carson's tests on 2026-11
 - **Root cause.** The main working tree is shared, nothing there says whose a change is, and the rule against working there was only text.
 - **Prevention.**
   - AGT's gate refuses agents' edits, shell writes, commits, `checkout`, `clean`, and `stash drop` and `stash clear` there.
-  - Carson refuses ordinary landings that would overwrite a local file. With `--preserved` it uses the approved contents in a commit to check every overlap before the fast-forward.
+  - Carson refuses any fast-forward — on `start` or `land` — that would overwrite a local file in the main working tree; local files must be moved out first.
   - A note in the coding rules says `git rm --cached` protects only the tree where it ran.
-- **Tests.** TestLandRefusesToOverwriteAModifiedFileInTheMainTree, TestLandRefusesToOverwriteWhatTheMainTreeHolds, TestStartRefusesAFastForwardThatWouldOverwriteAnIgnoredFile, TestWhenOverlapsArePreservedMainFastForwardsAndMatchingHooksStayInPlace, TestWhenTheSuppliedCommitDoesNotPreserveEveryOverlapLandingRefuses; AGT's tests.
-- **Holds.** The original overlapping content stays available in the preservation commit after an authorised task landing. If incoming GitHub changes already overlap local files while Carson is bringing local `main` up to date, Carson still refuses that earlier fast-forward. Files deleted after `git rm --cached` keep their last committed contents in Git's history.
+- **Tests.** TestLandRefusesToOverwriteAModifiedFileInTheMainTree, TestLandRefusesToOverwriteWhatTheMainTreeHolds, TestStartRefusesAFastForwardThatWouldOverwriteAnIgnoredFile; AGT's tests.
+- **Holds.** Yes. The main working tree holds `main` and nothing else; Carson never overwrites local files there. Files deleted after `git rm --cached` keep their last committed contents in Git's history.
 
 ### S3. Touched another agent's work
 
@@ -355,7 +302,7 @@ This is a situation, not damage: a person moves or renames a repository's folder
 
 - **What happened.** 2026-11-25 (Marktone #193): two tasks each stepped Marktone's version from 0.81.0 to 0.81.1, and #183's landed first. Landing #193's, `carson land` rebased it onto the new `main`; git dropped its version step, whose changes `main` already held, and Carson landed the other six commits and reported success. The step carried "Fixes #193", so the issue stayed open, and the next landing, 0.81.2, carried #193's code unnamed. Only the next lander noticed. The same day, about 14:00, #197's step from 0.83.1 to 0.83.2 was dropped the same way, landing after #188's.
 - **Root cause.** By default, git's rebase drops without a word a commit whose changes the new base already holds: one alike to a commit there, matched with whitespace ignored, or one the rebase leaves changing nothing. Carson counted the task's commits after the rebase, so its report showed no loss.
-- **Prevention.** `carson land` lands every commit of the task and says which changed nothing. It replays each commit on the new `main` and keeps one left changing nothing, with its message and any "Fixes" in it; after the landing it names each commit that changes nothing, read from what landed, so a landing run again after a refusal names it too, and says to step the version again in a new task if it was a version step. A commit making exactly the change of one of `main`'s, in the same place, keeps `main`'s side where the two meet, so a `main` that has moved on past it, as when a third task stepped the version again, is no conflict. A patch-id alike only nominates such a commit, since it leaves out where a change falls: the same edit made elsewhere in a file, among lines that read the same, is replayed as the task's own. Whether a commit still changes something is decided by the replay, so a task that steps the version, steps it back and steps it again lands at the version it meant. A commit differing from `main`'s only in whitespace is replayed, not dropped, and a conflict is named with the same rebase to run by hand, `git rebase --reapply-cherry-picks --empty=keep main`, since a plain one would drop that commit. The rebase moves no other branch, whatever `rebase.updateRefs` says, and runs under `rebase.missingCommitsCheck=error`. Like `carson remove`, this needs git 2.39 or later, for `git patch-id --verbatim`.
+- **Prevention.** `carson land` lands every commit of the task and says which changed nothing. It replays each commit on the new `main` and keeps one left changing nothing, with its message and any "Fixes" in it; after the landing it names each commit that changes nothing, read from what landed, so a landing run again after a refusal names it too, and says to step the version again in a new task if it was a version step. A commit making exactly the change of one of `main`'s, in the same place, keeps `main`'s side where the two meet, so a `main` that has moved on past it, as when a third task stepped the version again, is no conflict. A patch-id alike only nominates such a commit, since it leaves out where a change falls: the same edit made elsewhere in a file, among lines that read the same, is replayed as the task's own. Whether a commit still changes something is decided by the replay, so a task that steps the version, steps it back and steps it again lands at the version it meant. A commit differing from `main`'s only in whitespace is replayed, not dropped, and a conflict is named with the same rebase to run by hand, `git rebase --reapply-cherry-picks --empty=keep main`, since a plain one would drop that commit. The rebase moves no other branch, whatever `rebase.updateRefs` says, and verifies after replaying that no commit was dropped (passing `rebase.missingCommitsCheck=ignore` because git does not recognise commits replayed via `exec git cherry-pick`). Like `carson remove`, this needs git 2.39 or later, for `git patch-id --verbatim`.
 - **Tests.** TestLandLandsACommitWhoseChangesMainAlreadyHoldsAndSaysSo, TestLandRunAgainNamesACommitTheEarlierRebaseLeftEmpty, TestLandDoesNotTakeAChangeMadeElsewhereForTheTasks, TestLandLandsACommitWhoseChangesMainHoldsAndHasMovedPast, TestLandLandsACommitTheRebaseLeavesEmptyAndSaysSo, TestLandReplaysEveryCommitOnTheNewMain, TestLandMovesNoOtherBranch, TestLandDoesNotDropACommitThatDiffersFromMainsOnlyInWhitespace, TestShellQuotedIsReadLiterally.
 - **Holds.** Yes for a task landed by rebase, with two gaps, both where a merge joins the task to another history.
   - A task carrying a merge is brought up to `main` by merging, which keeps every commit: a commit there whose changes `main` already holds lands, changing nothing, and is not named.
@@ -363,12 +310,11 @@ This is a situation, not damage: a person moves or renames a repository's folder
 
 ### Open
 
-1. **S2: incoming changes on GitHub's main block updating local main.** The preservation option covers the final task fast-forward. If local files overlap the earlier update from GitHub, Carson still refuses that update.
-2. **S8, S9, S10: three open routes in AGT's gate.**
+1. **S8, S9, S10: three open routes in AGT's gate.**
    - Refuse a raw `git push <remote> main` from a worktree, pointing to `carson land`.
    - Refuse a raw `git worktree add`, pointing to `carson start` and `carson adopt`.
    - Refuse a raw `git merge --ff-only` in the main working tree, pointing to `carson land`.
-3. **S12: show unlanded branches.** `carson status` lists every branch that holds work `main` lacks but has no worktree, and names `carson adopt`. A test shows an ended owner's unlanded task.
+2. **S12: show unlanded branches.** `carson status` lists every branch that holds work `main` lacks but has no worktree, and names `carson adopt`. A test shows an ended owner's unlanded task.
 
 ### Considered and left out
 

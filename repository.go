@@ -465,7 +465,7 @@ func changes(dir string) ([]string, error) {
 	return lines(out), nil
 }
 
-// mainTree says what the main working tree holds: main and nothing else, as rule 11.6 wants, or what is there instead.
+// mainTree says what the main working tree holds: main and nothing else, or what is there instead.
 func (r *repository) mainTree() string {
 	if branch, err := git(r.top, "symbolic-ref", "--short", "-q", "HEAD"); err != nil || branch == "" {
 		head, err := git(r.top, "rev-parse", "--short", "HEAD")

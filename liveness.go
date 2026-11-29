@@ -76,9 +76,9 @@ func (PS) Process(pid int) (int, string, error) {
 func (PS) Inside(dir string) ([]string, error) {
 	out, err := exec.Command("lsof", "-a", "-u", strconv.Itoa(os.Getuid()), "-d", "cwd", "-F", "pcn").Output()
 	if len(out) == 0 && err != nil {
-		// Name the cure, not just the lack: lsof ships with macOS but is no base package on Linux (5.1's refusal on Oma).
+		// Name the cure, not just the lack: lsof ships with macOS but is not a base package on Linux.
 		if errors.Is(err, exec.ErrNotFound) {
-			return nil, errors.New("lsof is not installed — it ships with macOS; on Linux install it with your package manager (on Omarchy: sudo pacman -S lsof)")
+			return nil, errors.New("lsof is not installed — it ships with macOS; on Linux install it with your package manager (for example, sudo pacman -S lsof or sudo apt install lsof)")
 		}
 		return nil, fmt.Errorf("lsof: %v", err)
 	}

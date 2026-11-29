@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Releases Carson on GitHub, its one place of publication: from a clean main, level with GitHub's and checked, it builds carson for
 # macOS and Linux on arm64 and amd64, tags v<version> with the release notes as the tag's message, and publishes a GitHub release with
-# those notes, the downloads and their checksums. Releasing any version is the master's decision (rule 10.8); run it only on that word.
+# those notes, the downloads and their checksums. Releasing any version is the master's decision; run it only on that word.
 #   bin/release <version> <notes file> [--dry-run]    --dry-run builds the downloads locally, and publishes nothing
 set -euo pipefail
 

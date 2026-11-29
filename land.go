@@ -17,15 +17,6 @@ import (
 // a change refuses first. Ctrl-C is caught for the whole run: the step under way ends, and the run stops there with one line, the
 // landing lock given back.
 func land(m Machine, args []string) int {
-	var preserved string
-	if len(args) > 1 && args[1] == "--preserved" {
-		if len(args) != 3 || args[2] == "" || strings.HasPrefix(args[2], "-") {
-			fmt.Fprintln(m.Out, "Not landed: give the full preservation commit ID as in carson land <task> --preserved <commit>.")
-			return refused
-		}
-		preserved = args[2]
-		args = args[:1]
-	}
 	name, err := oneTask(args, "carson land")
 	if err != nil {
 		fmt.Fprintln(m.Out, "Not landed: "+err.Error())
@@ -44,7 +35,7 @@ func land(m Machine, args []string) int {
 		fmt.Fprintln(m.Out, "Not landed: "+err.Error())
 		return codeOf(err)
 	}
-	said, code := repo.landTask(m, t, record, preserved, interrupted)
+	said, code := repo.landTask(m, t, record, interrupted)
 	for _, line := range said {
 		fmt.Fprintln(m.Out, line)
 	}
@@ -140,7 +131,7 @@ func (g *landing) stop(code int, format string, args ...any) ([]string, int) {
 }
 
 // landTask carries out the landing, step by step, and returns what it says and the exit code.
-func (r *repository) landTask(m Machine, t task, record Record, preserved string, interrupted context.Context) ([]string, int) {
+func (r *repository) landTask(m Machine, t task, record Record, interrupted context.Context) ([]string, int) {
 	g := &landing{repo: r, task: t}
 	var err error
 	// The first task of a repository with no commit has no commit of its own until its work is committed.
@@ -224,14 +215,11 @@ func (r *repository) landTask(m Machine, t task, record Record, preserved string
 	if g.commits, err = r.ownCommits(tip); err != nil {
 		return g.stop(failed, "what %s holds against main cannot be read (%s). %s. Run carson land %s again once that is cleared.", t.branch, reason(err), g.state(), t.branch)
 	}
-	if preserved != "" && tip != g.original {
-		return g.stop(refused, "the task's tip changed from %s to %s while bringing it up to date. Its overlapping files were not prepared; %s. Review the new tip before landing with the preservation commit.", r.short(g.original), r.short(tip), g.state())
-	}
 	// What changes nothing is read from what lands, not from the rebase, so a run again after a refusal that followed it names it too.
 	if g.empty, err = r.changingNothing(tip); err != nil {
 		return g.stop(failed, "which of %s's commits change nothing cannot be read (%s). %s. Run carson land %s again once that is cleared.", t.branch, reason(err), g.state(), t.branch)
 	}
-	if said, code, ok := g.fastForward(tip, preserved); !ok {
+	if said, code, ok := g.fastForward(tip); !ok {
 		if stopped() {
 			now, _ := git(r.top, "rev-parse", "main")
 			return g.stop(failed, "interrupted while fast-forwarding main; main is at %s, the task's tip is %s. %s. Run carson land %s again.", r.short(now), r.short(tip), g.state(), t.branch)
@@ -503,7 +491,7 @@ func shellQuoted(text string) string {
 	return "'" + strings.ReplaceAll(text, "'", `'\''`) + "'"
 }
 
-// joinGitHub merges GitHub's main into the task, when the two mains have diverged, so the task carries both (§3.4 of the design).
+// joinGitHub merges GitHub's main into the task, when the two mains have diverged, so the task carries both.
 // A task that already carries it — a re-run after an earlier join — is said to, not merged again.
 func (g *landing) joinGitHub() ([]string, int, bool) {
 	tracking := g.repo.remote + "/main"
@@ -557,26 +545,16 @@ func (g *landing) run(s step) ([]string, int, bool) {
 	return said, code, false
 }
 
-// fastForward moves main to the task's tip and checks that it moved. An ordinary landing refuses local overlaps; a preservation commit records exactly the authorised originals.
-func (g *landing) fastForward(tip, preserved string) ([]string, int, bool) {
+// fastForward moves main to the task's tip and checks that it moved, refusing to overwrite anything the main working tree holds.
+func (g *landing) fastForward(tip string) ([]string, int, bool) {
 	r := g.repo
 	if branch := r.mainTreeBranch(); branch != "main" {
 		said, code := g.stop(refused, "the main working tree is on %s, not main, so main cannot be fast-forwarded there. %s. Switch the main working tree back to main, then run carson land %s again.", branch, g.state(), g.task.branch)
 		return said, code, false
 	}
-	var inTheWay []string
-	var err error
-	if preserved == "" {
-		inTheWay, err = r.forwardMain(tip)
-	} else {
-		err = r.forwardPreserved(tip, preserved)
-		if err != nil {
-			said, code := g.stop(codeOf(err), "could not land with preservation commit %s (%s). %s.", preserved, reason(err), g.state())
-			return said, code, false
-		}
-	}
+	inTheWay, err := r.forwardMain(tip)
 	if len(inTheWay) > 0 {
-		said, code := g.stop(refused, "fast-forwarding main would overwrite what the main working tree holds in %s. carson did not touch them and cannot tell whose they are. %s. Ask a person whose they are. If their owner or the person in charge authorises replacing those regular files, commit their exact originals in a separate worktree, then run carson land %s --preserved <commit>.", strings.Join(inTheWay, ", "), g.state(), g.task.branch)
+		said, code := g.stop(refused, "fast-forwarding main would overwrite what the main working tree holds in %s. carson did not touch them and cannot tell whose they are. %s. Ask a person whose they are; once they are out of the main working tree, run carson land %s again.", strings.Join(inTheWay, ", "), g.state(), g.task.branch)
 		return said, code, false
 	}
 	if err != nil {
@@ -586,9 +564,6 @@ func (g *landing) fastForward(tip, preserved string) ([]string, int, bool) {
 	if now, _ := git(r.top, "rev-parse", "main"); now != tip {
 		said, code := g.stop(failed, "main was fast-forwarded, but it is at %s, not the task's %s. Run carson status to see where things stand, and ask a person before landing again.", r.short(now), r.short(tip))
 		return said, code, false
-	}
-	if preserved != "" {
-		g.note("The original overlapping files are kept in commit %s.", preserved)
 	}
 	return nil, 0, true
 }

@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// adopt makes a task the running session's own (will 11.2): the task of an agent seen to have ended, in its own worktree; or work
+// adopt makes a task the running session's own: the task of an agent seen to have ended, in its own worktree; or work
 // declared abandoned, or a branch left without a worktree, in a new worktree. The adoption is recorded, and nothing is discarded. An
 // owner that is live, or whose state is unknown, keeps its task.
 func adopt(m Machine, args []string) int {
