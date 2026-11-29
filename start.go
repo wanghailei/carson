@@ -92,6 +92,9 @@ func start(m Machine, args []string) int {
 	if unobserved != "" {
 		fmt.Fprintln(m.Out, unobserved)
 	}
+	if record.Harness == "terminal" {
+		fmt.Fprintln(m.Out, "This task is owned by your shell process; once that shell ends, another session can adopt it. Set CARSON_SESSION to keep ownership across shells.")
+	}
 	if repo.hasBranch("abandoned/" + name) {
 		fmt.Fprintf(m.Out, "Earlier work on %s, declared abandoned, is kept as branch abandoned/%s; this task starts afresh from main.\n", name, name)
 	}
@@ -413,31 +416,48 @@ func (r *repository) pushMain() (string, error) {
 	return r.short(local), nil
 }
 
-// ownerRecord is who is running carson, as the harness says: a Claude Code session with its process; a Pi session, whose process is
-// the pi above carson; or a terminal, whose process is the shell carson runs in. When that process cannot be observed, the second
-// value says so, for the start message.
+// ownerRecord is who is running carson: an explicit CARSON_SESSION declaration; a Claude Code, Pi or Codex session with its living
+// process (when harnesses are nested, the one nearest above carson wins); or a terminal, whose process is the shell carson runs in.
+// When that process cannot be observed, the second value says so, for the start message.
 func (m Machine) ownerRecord(task string) (Record, string) {
 	record := Record{Task: task, Created: time.Now().UTC()}
-	claudePID, _ := strconv.Atoi(m.Env("CLAUDE_PID"))
-	piPID := 0
-	if m.Env("PI_SESSION_ID") != "" {
-		piPID = m.ancestor("pi")
-	}
-	// A harness started inside another inherits the outer one's variables: the harness nearer carson is the one running it.
-	inClaude := m.Env("CLAUDE_CODE_SESSION_ID") != ""
-	if claude := m.above(claudePID); inClaude && piPID > 0 && (claude == 0 || m.above(piPID) < claude) {
-		inClaude = false
-	}
-	switch {
-	case inClaude:
-		record.Harness, record.Session = "claude", m.Env("CLAUDE_CODE_SESSION_ID")
-		record.PID = claudePID
-	case m.Env("PI_SESSION_ID") != "":
-		record.Harness, record.Session = "pi", m.Env("PI_SESSION_ID")
-		record.PID = piPID
-	default:
-		record.Harness = "terminal"
-		record.PID, _, _ = m.Processes.Process(m.PID)
+	if session := strings.TrimSpace(m.Env("CARSON_SESSION")); session != "" {
+		record.Harness, record.Session = "session", session
+		record.PID = m.nonShellAncestor()
+	} else {
+		type candidate struct {
+			harness, session string
+			pid, depth       int
+		}
+		var found []candidate
+		if session := m.Env("CLAUDE_CODE_SESSION_ID"); session != "" {
+			pid, _ := strconv.Atoi(m.Env("CLAUDE_PID"))
+			if pid <= 0 {
+				pid = m.ancestor("claude")
+			}
+			found = append(found, candidate{"claude", session, pid, m.above(pid)})
+		}
+		if session := m.Env("PI_SESSION_ID"); session != "" {
+			pid := m.ancestor("pi")
+			found = append(found, candidate{"pi", session, pid, m.above(pid)})
+		}
+		if session := m.Env("CODEX_THREAD_ID"); session != "" {
+			pid := m.ancestor("codex")
+			found = append(found, candidate{"codex", session, pid, m.above(pid)})
+		}
+		if len(found) > 0 {
+			// A harness started inside another inherits the outer one's variables: the harness nearest above carson is the one running it.
+			best := found[0]
+			for _, c := range found[1:] {
+				if c.depth > 0 && (best.depth == 0 || c.depth < best.depth) {
+					best = c
+				}
+			}
+			record.Harness, record.Session, record.PID = best.harness, best.session, best.pid
+		} else {
+			record.Harness = "terminal"
+			record.PID, _, _ = m.Processes.Process(m.PID)
+		}
 	}
 	if record.PID <= 0 {
 		return record, "No process of its session could be found, so status will show this task's owner as unknown."
@@ -448,6 +468,35 @@ func (m Machine) ownerRecord(task string) (Record, string) {
 	}
 	record.Started = started
 	return record, ""
+}
+
+// nonShellAncestor is the nearest non-shell process above carson, or 0 when only shells stand between carson and PID 1. Skipping
+// one-shot command shells (sh, bash -c, zsh -c) lets CARSON_SESSION track the long-lived runner process above them.
+func (m Machine) nonShellAncestor() int {
+	pid := m.PID
+	for step := 0; step < 16; step++ {
+		parent, _, err := m.Processes.Process(pid)
+		if err != nil || parent <= 1 {
+			return 0
+		}
+		_, name, err := m.Processes.Process(parent)
+		if err != nil {
+			return 0
+		}
+		if !isShell(name) {
+			return parent
+		}
+		pid = parent
+	}
+	return 0
+}
+
+func isShell(command string) bool {
+	switch strings.TrimPrefix(command, "-") {
+	case "sh", "bash", "zsh", "dash", "ash", "ksh", "fish", "csh", "tcsh", "nu", "elvish":
+		return true
+	}
+	return false
 }
 
 // ancestor is the nearest process above carson running the command named, or 0 when there is none within reach.
@@ -492,20 +541,35 @@ func observableOwner(record Record, unobserved, command string) error {
 	return nil
 }
 
-// ownerName names a record's owner: "Claude session 4e7a91d2-a065", or "a terminal, process 800".
+// ownerName names a record's owner: "Claude session 4e7a91d2-a065", "session marktone-release-worker-3", or "a terminal, process 800".
 func ownerName(record Record) string {
-	if record.Harness == "terminal" {
+	switch record.Harness {
+	case "terminal":
 		return fmt.Sprintf("a terminal, process %d", record.PID)
+	case "session":
+		return "session " + shortSession(record.Session)
+	default:
+		return fmt.Sprintf("%s session %s", capitalised(record.Harness), shortSession(record.Session))
 	}
-	return fmt.Sprintf("%s session %s", capitalised(record.Harness), shortSession(record.Session))
 }
 
-// shortSession is a session identity's first two groups: "9cb74d03-a065". Pi's identities begin with the time, so their first group
-// alone is shared by sessions started within a minute of each other.
+// shortSession abbreviates UUID-shaped session identities to their first two groups ("9cb74d03-a065") while keeping human-readable or
+// custom hyphenated session IDs intact.
 func shortSession(session string) string {
-	if first, rest, found := strings.Cut(session, "-"); found {
-		second, _, _ := strings.Cut(rest, "-")
-		return first + "-" + second
+	first, rest, found := strings.Cut(session, "-")
+	if !found || len(first) != 8 || !isHex(first) {
+		return session
 	}
-	return session
+	second, _, _ := strings.Cut(rest, "-")
+	return first + "-" + second
+}
+
+func isHex(text string) bool {
+	for i := 0; i < len(text); i++ {
+		c := text[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return len(text) > 0
 }

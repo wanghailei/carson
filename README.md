@@ -31,7 +31,7 @@ carson status       main, the main working tree, every task and whose it is
 
 - **`main` only moves forward.** A task reaches it only by landing: brought up to the latest `main`, fast-forwarded and pushed.
 - **One task, one worktree.** The main working tree holds `main` and nothing else.
-- **Only a task's owner lands, removes or abandons it.** Ownership is recorded when a task starts, and whether its owner is still running is always shown. An ended agent's task is adopted openly, never taken by guess.
+- **Only a task's owner lands, removes or abandons it.** Ownership is recorded when a task starts, and whether its owner is still running is always shown. Carson recognises Claude Code, Pi and Codex sessions automatically; any other harness or runner can declare a stable session ID with `CARSON_SESSION`. An ended agent's task is adopted openly, never taken by guess.
 - **Nothing is destroyed.** Every check comes before any change; ignored files and abandoned work are kept.
 - **Carson runs only when called,** and keeps no repository state beyond one owner record per worktree.
 - **Every message says what happened and what to do next,** and "unknown" when Carson cannot tell. Each line Carson writes starts with ⧓, so its words stand out in an agent's conversation.

@@ -469,6 +469,14 @@ func TestTwoPiSessionsAreToldApart(t *testing.T) {
 	}
 }
 
+// Non-UUID session IDs with hyphens (such as CARSON_SESSION=marktone-release-worker-3) are kept whole rather than truncated.
+func TestNonUUIDSessionIDIsNotTruncated(t *testing.T) {
+	got := ownerName(Record{Harness: "session", Session: "marktone-release-worker-3"})
+	if got != "session marktone-release-worker-3" {
+		t.Errorf("got %q; wanted full session ID", got)
+	}
+}
+
 // From the third trial: with main deleted (by carson remove MAIN, before it was fixed), every command answered in git's raw words.
 func TestAMissingMainIsSaidWithTheWayBack(t *testing.T) {
 	f := newFixture(t)

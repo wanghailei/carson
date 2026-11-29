@@ -206,6 +206,138 @@ func TestStartInATerminalRecordsItsShell(t *testing.T) {
 		t.Errorf("owner record in a terminal: %+v", record)
 	}
 	expectLine(t, out, "Started fix-login from local main at ")
+	expectLine(t, out, "This task is owned by your shell process; once that shell ends, another session can adopt it. Set CARSON_SESSION to keep ownership across shells.")
+}
+
+// customTree is a test Processes whose parent chain is explicit, for testing Codex and CARSON_SESSION process discovery.
+type customTree struct {
+	started map[int]string
+	tree    map[int]struct {
+		ppid    int
+		command string
+	}
+}
+
+func (c customTree) Started(pid int) (string, error) {
+	if s, ok := c.started[pid]; ok {
+		return s, nil
+	}
+	return "", errNotRunning
+}
+
+func (c customTree) Process(pid int) (int, string, error) {
+	if p, ok := c.tree[pid]; ok {
+		return p.ppid, p.command, nil
+	}
+	return 0, "", errNotRunning
+}
+
+func (c customTree) Inside(dir string) ([]string, error) { return nil, nil }
+
+func TestStartUnderCodexFindsTheCodexProcess(t *testing.T) {
+	f := newFixture(t)
+	procs := customTree{
+		started: map[int]string{700: "Wed Sep 30 08:00:00 2026", 800: "Wed Sep 30 08:30:00 2026"},
+		tree: map[int]struct {
+			ppid    int
+			command string
+		}{900: {800, "carson"}, 800: {700, "bash"}, 700: {1, "codex"}},
+	}
+	env := environment{"CODEX_THREAD_ID": "019a0f10-aa18-73e7-9fc4-d1b7c9197b0d"}
+	out, code := f.runIn(env, f.local, procs, "start", "fix-login")
+	expectCode(t, code, 0)
+	expectLine(t, out, "Started fix-login from local main at ")
+	if !strings.Contains(out, "owned by Codex session 019a0f10-aa18.") {
+		t.Errorf("unexpected owner in start output:\n%s", out)
+	}
+	record := f.readRecord(f.taskFolder("fix-login"))
+	if record.Harness != "codex" || record.Session != "019a0f10-aa18-73e7-9fc4-d1b7c9197b0d" || record.PID != 700 || record.Started != "Wed Sep 30 08:00:00 2026" {
+		t.Errorf("owner record under Codex: %+v", record)
+	}
+}
+
+func TestStartUnderCodexInsidePiRecordsCodex(t *testing.T) {
+	f := newFixture(t)
+	procs := customTree{
+		started: map[int]string{600: "Wed Sep 30 07:00:00 2026", 700: "Wed Sep 30 08:00:00 2026", 800: "Wed Sep 30 08:30:00 2026"},
+		tree: map[int]struct {
+			ppid    int
+			command string
+		}{900: {800, "carson"}, 800: {700, "bash"}, 700: {600, "codex"}, 600: {1, "pi"}},
+	}
+	env := environment{"PI_SESSION_ID": "01a0f100-a845", "CODEX_THREAD_ID": "019a0f10-aa18-73e7-9fc4-d1b7c9197b0d"}
+	out, code := f.runIn(env, f.local, procs, "start", "fix-login")
+	expectCode(t, code, 0)
+	if record := f.readRecord(f.taskFolder("fix-login")); record.Harness != "codex" || record.PID != 700 {
+		t.Errorf("owner record of Codex inside Pi: %+v\n%s", record, out)
+	}
+}
+
+// A harness declaring CARSON_SESSION skips one-shot shells (bash -c) to track the living host process above them: after the one-shot
+// shell exits, other sessions still see the task as live, the same CARSON_SESSION lands it from a new shell, and once the host process
+// exits another session can adopt it.
+func TestStartWithCarsonSessionSurvivesOneShotShells(t *testing.T) {
+	f := newFixture(t)
+	agentAlive := customTree{
+		started: map[int]string{700: "Wed Sep 30 08:00:00 2026", 800: "Wed Sep 30 08:30:00 2026"},
+		tree: map[int]struct {
+			ppid    int
+			command string
+		}{900: {800, "carson"}, 800: {700, "bash"}, 700: {1, "agent-runner"}},
+	}
+	env := environment{"CARSON_SESSION": "marktone-release-worker-3"}
+	out, code := f.runIn(env, f.local, agentAlive, "start", "fix-login")
+	expectCode(t, code, 0)
+	if !strings.Contains(out, "owned by session marktone-release-worker-3.") {
+		t.Errorf("unexpected owner in start output:\n%s", out)
+	}
+	dir := f.taskFolder("fix-login")
+	record := f.readRecord(dir)
+	if record.Harness != "session" || record.Session != "marktone-release-worker-3" || record.PID != 700 {
+		t.Errorf("owner record: %+v", record)
+	}
+	// One-shot shell 800 has exited; agent-runner 700 is still alive, and a new one-shot shell 801 runs the next command.
+	afterShellExited := customTree{
+		started: map[int]string{700: "Wed Sep 30 08:00:00 2026", 801: "Wed Sep 30 08:31:00 2026", 4121: "Wed Sep 30 09:00:00 2026"},
+		tree: map[int]struct {
+			ppid    int
+			command string
+		}{900: {801, "carson"}, 801: {700, "bash"}, 700: {1, "agent-runner"}},
+	}
+	// Another session cannot steal the live task.
+	out, code = f.runIn(inClaude, f.local, afterShellExited, "adopt", "fix-login")
+	expectCode(t, code, 2)
+	expectLine(t, out, "Not adopted: fix-login belongs to session marktone-release-worker-3, which is live")
+	// The same CARSON_SESSION lands and removes from the new shell.
+	f.commit(dir, "work.txt")
+	out, code = f.runIn(env, dir, afterShellExited, "land", "fix-login")
+	expectCode(t, code, 0)
+	out, code = f.runIn(env, f.local, afterShellExited, "remove", "fix-login")
+	expectCode(t, code, 0)
+}
+
+// When CARSON_SESSION runs in a detached one-shot shell whose only ancestor is PID 1, no long-lived process is above it; carson leaves
+// PID unset (unknown rather than ended) so other sessions cannot adopt it while the owner can still land and remove it.
+func TestStartWithCarsonSessionInDetachedShellCannotBeStolen(t *testing.T) {
+	f := newFixture(t)
+	detached := customTree{
+		started: map[int]string{800: "Wed Sep 30 08:30:00 2026", 4121: "Wed Sep 30 09:00:00 2026"},
+		tree: map[int]struct {
+			ppid    int
+			command string
+		}{900: {800, "carson"}, 800: {1, "sh"}},
+	}
+	env := environment{"CARSON_SESSION": "ci-job-42"}
+	out, code := f.runIn(env, f.local, detached, "start", "fix-login")
+	expectCode(t, code, 0)
+	expectLine(t, out, "No process of its session could be found, so status will show this task's owner as unknown.")
+	out, code = f.runIn(inClaude, f.local, claudeRunning, "adopt", "fix-login")
+	expectCode(t, code, 2)
+	expectLine(t, out, "Not adopted: fix-login belongs to session ci-job-42, whose state is unknown")
+	dir := f.taskFolder("fix-login")
+	f.commit(dir, "work.txt")
+	out, code = f.runIn(env, dir, detached, "land", "fix-login")
+	expectCode(t, code, 0)
 }
 
 // Bringing local main forward never overwrites what the main working tree holds that main does not: modified, untracked or ignored.
