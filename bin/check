@@ -1,5 +1,5 @@
 #!/bin/sh
-# Carson's own checks, run by hand before a task lands and by bin/release: formatting, vet and the tests.
+# Carson's own checks, run by hand before a task lands: formatting, vet and the tests.
 set -e
 if ! command -v mise >/dev/null; then
 	printf 'Cannot check Carson: install mise so the checks can use the latest Go.\n' >&2
