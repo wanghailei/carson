@@ -146,6 +146,27 @@ func TestAdoptTakesUpABranchWithASlashThatWasAbandoned(t *testing.T) {
 	expectLine(t, out, "Adopted feat/login: its abandoned work, 1 commit not on main, now back on branch feat/login, is in "+f.taskFolder("feat/login")+", owned by Claude session 9cb74d03-a065.")
 }
 
+// Adopting a slashed branch name such as feat/login must refuse if an ancestor under ~/.worktrees is a symbolic link pointing outside.
+func TestAdoptRefusesASymlinkedParentFolderForSlashedBranch(t *testing.T) {
+	f := newFixture(t)
+	f.git(f.local, "switch", "-q", "-c", "feat/login")
+	f.commit(f.local, "login.rb")
+	f.git(f.local, "switch", "-q", "main")
+	parent := filepath.Dir(f.taskFolder("feat/login"))
+	if err := os.MkdirAll(filepath.Dir(parent), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.local, parent); err != nil {
+		t.Fatal(err)
+	}
+	out, code := f.adopt(claudeRunning, "feat/login")
+	expectCode(t, code, 2)
+	expectLine(t, out, "Not adopted: "+f.taskFolder("feat/login")+" crosses a symbolic link")
+	if f.exists(filepath.Join(f.local, "login")) {
+		t.Error("worktree escaped through symlink into main working tree")
+	}
+}
+
 // Before the first landing there is no main, and the first task's work is all of the repository's.
 func TestTheFirstTaskIsAbandonedAdoptedAndLanded(t *testing.T) {
 	f := newEmptyFixture(t)

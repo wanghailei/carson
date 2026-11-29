@@ -412,9 +412,10 @@ func (g *landing) bringTaskUpToMain() ([]string, int, bool) {
 		return said, code, false
 	}
 	// A task already on local main that fell behind a later local landing (retrying on diverged mains) has no commits of its own to
-	// replay: advance it to main by fast-forward rather than feeding an empty plan to interactive rebase.
+	// replay: advance it to main by fast-forward rather than feeding an empty plan to interactive rebase, without overwriting ignored
+	// files in the task's worktree.
 	if ahead == 0 {
-		if _, err := git(t.path, "merge", "--ff-only", "-q", "main"); err != nil {
+		if _, err := git(t.path, "merge", "--ff-only", "--no-overwrite-ignore", "-q", "main"); err != nil {
 			said, code := g.stop(failed, "bringing %s up to main failed (%s). %s. Run carson land %s again once that is cleared.", t.branch, reason(err), g.state(), t.branch)
 			return said, code, false
 		}

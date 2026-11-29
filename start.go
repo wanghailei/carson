@@ -31,6 +31,13 @@ func start(m Machine, args []string) int {
 		fmt.Fprintln(m.Out, "Not started: "+err.Error())
 		return codeOf(err)
 	}
+	record, unobserved := m.ownerRecord(name)
+	// A terminal owner is matched only by its process and start time; recording an unobserved terminal would strand the task so neither
+	// its creator could manage it nor anyone else could adopt it.
+	if err := observableOwner(record, unobserved, "carson start "+name); err != nil {
+		fmt.Fprintln(m.Out, "Not started: "+err.Error())
+		return codeOf(err)
+	}
 	notes, err := repo.latestMain(name)
 	for _, note := range notes {
 		fmt.Fprintln(m.Out, note)
@@ -53,7 +60,6 @@ func start(m Machine, args []string) int {
 			return codeOf(err)
 		}
 	}
-	record, unobserved := m.ownerRecord(name)
 	admin, err := git(folder, "rev-parse", "--absolute-git-dir")
 	if err == nil {
 		err = createOwner(admin, record)
@@ -474,6 +480,16 @@ func (m Machine) above(pid int) int {
 		current = parent
 	}
 	return 0
+}
+
+// observableOwner refuses a terminal owner whose shell process or start time could not be observed: because terminal ownership is
+// checked only by PID and start time, such a record would leave the task permanently unmanageable by its creator and unadoptable by
+// anyone else. Harness sessions are matched by session ID, so they still proceed.
+func observableOwner(record Record, unobserved, command string) error {
+	if record.Harness == "terminal" && (record.PID <= 0 || record.Started == "") {
+		return refuse(failed, "your terminal process could not be observed (%s), so the task could not be managed afterwards. Nothing was changed; run %s again once ps can observe it.", strings.TrimSuffix(unobserved, "."), command)
+	}
+	return nil
 }
 
 // ownerName names a record's owner: "Claude session 4e7a91d2-a065", or "a terminal, process 800".

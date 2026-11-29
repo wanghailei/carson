@@ -61,45 +61,51 @@ func gitWithEnvironment(dir string, environment []string, args ...string) (strin
 }
 
 // gitPipe streams the standard output of first directly into the standard input of second without buffering the intermediate stream in
-// memory, feeding input to first's standard input.
+// memory, feeding input to first's standard input. Both pipe ends are closed in the parent immediately after starting their respective
+// child processes so an early exit of second delivers EPIPE to first rather than deadlocking on a full pipe.
 func gitPipe(dir, input string, firstArgs, secondArgs []string) (string, error) {
-	first := exec.Command("git", append([]string{"-C", dir}, firstArgs...)...)
-	first.Env = append(first.Environ(), "GIT_TERMINAL_PROMPT=0")
-	first.Stdin = strings.NewReader(input)
-	var firstErr bytes.Buffer
-	first.Stderr = &firstErr
-	pipe, err := first.StdoutPipe()
+	r, w, err := os.Pipe()
 	if err != nil {
 		return "", &gitError{args: firstArgs, message: err.Error()}
 	}
+	first := exec.Command("git", append([]string{"-C", dir}, firstArgs...)...)
+	first.Env = append(first.Environ(), "GIT_TERMINAL_PROMPT=0")
+	first.Stdin = strings.NewReader(input)
+	first.Stdout = w
+	var firstErr bytes.Buffer
+	first.Stderr = &firstErr
 	second := exec.Command("git", append([]string{"-C", dir}, secondArgs...)...)
 	second.Env = append(second.Environ(), "GIT_TERMINAL_PROMPT=0")
-	second.Stdin = pipe
+	second.Stdin = r
 	var out, secondErr bytes.Buffer
 	second.Stdout, second.Stderr = &out, &secondErr
 	if err := first.Start(); err != nil {
+		r.Close()
+		w.Close()
 		return "", &gitError{args: firstArgs, message: err.Error()}
 	}
+	w.Close()
 	if err := second.Start(); err != nil {
-		pipe.Close()
+		r.Close()
 		first.Wait()
 		return "", &gitError{args: secondArgs, message: err.Error()}
 	}
+	r.Close()
 	secondWait := second.Wait()
 	firstWait := first.Wait()
-	if firstWait != nil {
-		message := explanation(firstErr.String())
-		if message == "" {
-			message = firstWait.Error()
-		}
-		return strings.TrimRight(out.String(), "\n"), &gitError{args: firstArgs, message: message}
-	}
 	if secondWait != nil {
 		message := explanation(secondErr.String())
 		if message == "" {
 			message = secondWait.Error()
 		}
 		return strings.TrimRight(out.String(), "\n"), &gitError{args: secondArgs, message: message}
+	}
+	if firstWait != nil {
+		message := explanation(firstErr.String())
+		if message == "" {
+			message = firstWait.Error()
+		}
+		return strings.TrimRight(out.String(), "\n"), &gitError{args: firstArgs, message: message}
 	}
 	return strings.TrimRight(out.String(), "\n"), nil
 }

@@ -68,3 +68,27 @@ func TestInterruptingACallToGitHubStopsItsHelpers(t *testing.T) {
 		t.Errorf("the helper outlived the interrupted call: %s", out)
 	}
 }
+
+// If the consumer in gitPipe exits before draining a large stream (>256 KB), the producer receives EPIPE and exits promptly instead of
+// hanging on a full pipe.
+func TestGitPipeDoesNotHangWhenConsumerExitsEarly(t *testing.T) {
+	f := newFixture(t)
+	big := strings.Repeat("0123456789abcdef\n", 20000) // ~340 KB
+	f.write(f.local, "big.txt", big)
+	f.git(f.local, "add", "big.txt")
+	f.git(f.local, "commit", "-q", "-m", "add big file")
+	head := f.git(f.local, "rev-parse", "HEAD")
+	done := make(chan error, 1)
+	go func() {
+		_, err := gitPipe(f.local, head+"\n", []string{"diff-tree", "--stdin", "-r", "-p", "--full-index"}, []string{"patch-id", "--no-such-option"})
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("expected error from invalid consumer option")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("gitPipe hung when consumer exited early")
+	}
+}

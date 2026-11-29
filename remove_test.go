@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -209,6 +210,50 @@ func TestRemoveRefusesATaskWhoseEditMatchesAnIdenticalBlockElsewhereOnMain(t *te
 	if !f.exists(dir) || f.git(f.local, "branch", "--list", "fix-login") == "" {
 		t.Error("the worktree or the unlanded branch was deleted")
 	}
+}
+
+// Inserting a duplicate copy of a block immediately before the original on main and editing the copy puts the same hunk at the same
+// line numbers; requiring matching preimage blobs ensures carson remove still refuses to delete the unlanded branch.
+func TestRemoveRefusesATaskWhoseEditMatchesAnInsertedCopyAtTheSameOffset(t *testing.T) {
+	f := newFixture(t)
+	block := "keep\nkeep\nkeep\nvalue = 1\nkeep\nkeep\nkeep\n"
+	f.write(f.local, "settings.txt", "start\n"+block+"end\n")
+	f.git(f.local, "add", "settings.txt")
+	f.git(f.local, "commit", "-q", "-m", "Add settings")
+	f.git(f.local, "push", "-q", "github", "main")
+	dir := f.startTask("fix-login")
+	f.write(dir, "settings.txt", "start\n"+strings.Replace(block, "value = 1", "value = 2", 1)+"end\n")
+	f.git(dir, "commit", "-q", "-am", "Update original block")
+	f.write(f.local, "settings.txt", "start\n"+block+block+"end\n")
+	f.git(f.local, "commit", "-q", "-am", "Prepend copy of block")
+	f.write(f.local, "settings.txt", "start\n"+strings.Replace(block, "value = 1", "value = 2", 1)+block+"end\n")
+	f.git(f.local, "commit", "-q", "-am", "Update prepended copy")
+	out, code := f.remove("fix-login")
+	expectCode(t, code, 2)
+	expectLine(t, out, "Not removed: fix-login holds 1 commit not on main. Land it with carson land fix-login, or abandon the task: carson abandon fix-login")
+	if !f.exists(dir) || f.git(f.local, "branch", "--list", "fix-login") == "" {
+		t.Error("the worktree or the unlanded branch was deleted")
+	}
+}
+
+// Pathspec-like filenames (e.g. :(bogus)note.txt) and matching commits brought into main via a merge must both be handled cleanly.
+func TestRemoveHandlesPathspecLikeFilenameAndMergedSideBranchCommit(t *testing.T) {
+	f := newFixture(t)
+	dir := f.startTask("fix-login")
+	name := ":(bogus)note.txt"
+	f.write(dir, name, "hello\n")
+	f.git(dir, "--literal-pathspecs", "add", "--", name)
+	f.git(dir, "commit", "-q", "-m", "add pathspec-like file")
+	// Bring the same commit onto main via a merged side branch on a different parent so fix-login is not an ancestor of main.
+	f.commit(f.local, "other.txt")
+	f.git(f.local, "switch", "-q", "-c", "side")
+	f.git(f.local, "cherry-pick", "fix-login")
+	f.git(f.local, "switch", "-q", "main")
+	f.commit(f.local, "main-only.txt")
+	f.git(f.local, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+	out, code := f.remove("fix-login")
+	expectCode(t, code, 0)
+	expectLine(t, out, "Removed fix-login: its worktree at "+dir+", and its branch, whose changes are on main in other commits")
 }
 
 // From carson#536: when a branch landed by squash moved after the check, git kept it, and carson said it held nothing main lacks.
@@ -669,8 +714,7 @@ func TestRemoveNeverTakesAnotherCaseForABranch(t *testing.T) {
 	}
 }
 
-func TestCopyPathCopiesFilesFoldersAndSymlinks(t *testing.T) {
-	t.Parallel()
+func TestMovePathFallsBackOnEXDEVAndRefusesFIFO(t *testing.T) {
 	root := t.TempDir()
 	src := filepath.Join(root, "src")
 	dst := filepath.Join(root, "dst")
@@ -683,13 +727,37 @@ func TestCopyPathCopiesFilesFoldersAndSymlinks(t *testing.T) {
 	if err := os.Symlink("nested/secret.env", filepath.Join(src, "link.env")); err != nil {
 		t.Fatal(err)
 	}
-	if err := copyPath(src, dst); err != nil {
-		t.Fatalf("copyPath failed: %v", err)
+	orig := renamePath
+	renamePath = func(oldpath, newpath string) error {
+		return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: syscall.EXDEV}
+	}
+	t.Cleanup(func() { renamePath = orig })
+
+	if err := movePath(src, dst); err != nil {
+		t.Fatalf("movePath EXDEV fallback failed: %v", err)
+	}
+	if _, err := os.Stat(src); !os.IsNotExist(err) {
+		t.Errorf("source still exists after movePath: %v", err)
 	}
 	if got, err := os.ReadFile(filepath.Join(dst, "nested", "secret.env")); err != nil || string(got) != "TOKEN=1\n" {
 		t.Errorf("copied file = %q, %v", got, err)
 	}
 	if target, err := os.Readlink(filepath.Join(dst, "link.env")); err != nil || target != "nested/secret.env" {
 		t.Errorf("copied symlink = %q, %v", target, err)
+	}
+
+	fifoSrc := filepath.Join(root, "fifo-src")
+	if err := os.Mkdir(fifoSrc, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fifo := filepath.Join(fifoSrc, "pipe")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := movePath(fifoSrc, filepath.Join(root, "fifo-dst")); err == nil || !strings.Contains(err.Error(), "unsupported file type") {
+		t.Fatalf("movePath on FIFO got %v; wanted unsupported file type error", err)
+	}
+	if _, err := os.Lstat(fifo); err != nil {
+		t.Errorf("FIFO source was deleted despite refusal: %v", err)
 	}
 }

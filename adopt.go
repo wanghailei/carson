@@ -81,6 +81,9 @@ func (m Machine) takeOver(repo *repository, t task, on string) ([]string, error)
 		}
 		return append([]string{repo.alreadyYours(name, t.path, record)}, relinked...), nil
 	}
+	if err := observableOwner(me, unobserved, "carson adopt "+name); err != nil {
+		return nil, err
+	}
 	switch state, why := m.livenessOf(record); state {
 	case live:
 		return nil, refuse(refused, "%s belongs to %s, which is live; only an ended agent's task is adopted. Leave it to that session.", name, ownerName(record))
@@ -142,8 +145,16 @@ func (m Machine) takeUp(repo *repository, name string) ([]string, error) {
 	if !filepath.IsAbs(home) {
 		return nil, refuse(failed, "HOME does not name a folder, so there is no ~/.worktrees to adopt the task in. Nothing was changed; set HOME to your home folder, then run carson adopt %s again.", name)
 	}
+	record, unobserved := m.ownerRecord(name)
+	if err := observableOwner(record, unobserved, "carson adopt "+name); err != nil {
+		return nil, err
+	}
+	base := repo.taskFolder(filepath.Clean(home), "")
 	folder := repo.taskFolder(filepath.Clean(home), name)
-	if _, err := os.Stat(folder); err == nil {
+	if err := noSymlinkParent(base, folder); err != nil {
+		return nil, refuse(refused, "%s crosses a symbolic link (%v). Nothing was changed; move that link out of the way, then run carson adopt %s again.", folder, err, name)
+	}
+	if _, err := os.Lstat(folder); err == nil {
 		return nil, refuse(refused, "%s already exists, and is not a worktree of this task. Nothing was changed; move that folder out of the way, then run carson adopt %s again.", folder, name)
 	}
 	if from != name {
@@ -158,7 +169,6 @@ func (m Machine) takeUp(repo *repository, name string) ([]string, error) {
 		}
 		return nil, refuse(failed, "its worktree could not be made (%s). %sRun carson adopt %s again once that is cleared.", reason(err), renamed, name)
 	}
-	record, unobserved := m.ownerRecord(name)
 	admin, err := git(folder, "rev-parse", "--absolute-git-dir")
 	if err == nil {
 		err = createOwner(admin, record)
@@ -178,6 +188,33 @@ func (m Machine) takeUp(repo *repository, name string) ([]string, error) {
 		said = append(said, unobserved)
 	}
 	return said, nil
+}
+
+// noSymlinkParent ensures no existing path component between base and folder is a symbolic link, so adopting a multi-segment branch
+// name such as feat/login cannot follow a planted symlink outside the repository's worktree folder.
+func noSymlinkParent(base, folder string) error {
+	rel, err := filepath.Rel(base, folder)
+	if err != nil {
+		return err
+	}
+	current := base
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		info, err := os.Lstat(current)
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("%s is a symbolic link", current)
+		}
+	}
+	return nil
 }
 
 // relink links a task's worktree back to its repository when the git folder the worktree's .git file names is gone, as after the

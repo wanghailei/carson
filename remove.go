@@ -513,10 +513,12 @@ func (r *repository) keepIgnored(m Machine, t task) (string, error) {
 	return fmt.Sprintf("Its %s (%s) %s kept in %s.", plural(len(ignored), "ignored file"), strings.Join(ignored, ", "), isOrAre(len(ignored)), kept), nil
 }
 
-// movePath renames src to dst, falling back to copying the file, symlink or folder tree and removing src when src and dst sit on
-// different filesystems (EXDEV).
+// movePath renames src to dst, falling back to copying regular files, directories and symlinks and removing src when src and dst sit
+// on different filesystems (EXDEV).
+var renamePath = os.Rename
+
 func movePath(src, dst string) error {
-	err := os.Rename(src, dst)
+	err := renamePath(src, dst)
 	if err == nil || !errors.Is(err, syscall.EXDEV) {
 		return err
 	}
@@ -553,7 +555,7 @@ func copyPath(src, dst string) error {
 			}
 		}
 		return os.Chmod(dst, info.Mode().Perm())
-	default:
+	case info.Mode().IsRegular():
 		in, err := os.Open(src)
 		if err != nil {
 			return err
@@ -568,5 +570,7 @@ func copyPath(src, dst string) error {
 			err = closed
 		}
 		return err
+	default:
+		return fmt.Errorf("unsupported file type %s at %s", info.Mode().Type(), src)
 	}
 }

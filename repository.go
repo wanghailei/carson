@@ -79,11 +79,12 @@ func (r *repository) notOnMain(tip string) (int, error) {
 }
 
 // landedByChanges is whether main holds the changes of every commit at tip that it lacks, in other commits, as when a task lands by
-// rebase, or by squash of its one commit. The proof is that each commit main lacks makes, byte for byte and in the same place, the
-// changes of its own commit on main's side: its verbatim patch-id nominates candidates on main, and sameChange verifies the full diff,
-// line numbers included, each of main's commits answering for at most one of the task's. git cherry is no proof, since its patch-ids
-// ignore whitespace: a line indented otherwise than on main, which is other content in Python, YAML or a Makefile, would pass. A merge,
-// or a commit that changes nothing, has no patch-id, so a task holding one is never proved.
+// rebase, or by squash of its one commit. The proof is that each commit main lacks makes, byte for byte on the same preimage files and
+// in the same places, the changes of its own commit on main's side: its verbatim patch-id nominates candidates on main, and
+// sameExactChange verifies the full diff including blob index lines, each of main's commits answering for at most one of the task's.
+// git cherry is no proof, since its patch-ids ignore whitespace: a line indented otherwise than on main, which is other content in
+// Python, YAML or a Makefile, would pass. A merge, or a commit that changes nothing, has no patch-id, so a task holding one is never
+// proved.
 func (r *repository) landedByChanges(tip string) (bool, error) {
 	if r.noMainYet() {
 		return false, nil
@@ -118,7 +119,7 @@ func (r *repository) landedByChanges(tip string) (bool, error) {
 			if used[candidate] {
 				continue
 			}
-			same, err := r.sameChange(p.commit, candidate)
+			same, err := r.sameExactChange(p.commit, candidate)
 			if err != nil {
 				return false, err
 			}
@@ -172,6 +173,20 @@ func (r *repository) heldOnMain(tip string) ([]string, error) {
 	return held, nil
 }
 
+// sameExactChange is whether two commits make the exact same change on the exact same preimage files, including full blob index
+// lines, so an identical hunk applied to a different copy of a block at the same offset never counts as already landed for removal.
+func (r *repository) sameExactChange(one, other string) (bool, error) {
+	first, err := git(r.top, "diff-tree", "-p", "--full-index", "--no-commit-id", one)
+	if err != nil {
+		return false, err
+	}
+	second, err := git(r.top, "diff-tree", "-p", "--full-index", "--no-commit-id", other)
+	if err != nil {
+		return false, err
+	}
+	return first == second, nil
+}
+
 // sameChange is whether two commits make the same change in the same places: their diffs alike, line numbers included, save the
 // lines naming the files' contents before and after, which differ when the rest of a file does.
 func (r *repository) sameChange(one, other string) (bool, error) {
@@ -221,10 +236,13 @@ func (r *repository) touchedPaths(revisions string) ([]string, error) {
 // are given, only commits touching at least one of those paths are examined, and diff-tree is streamed straight into patch-id so large
 // histories are never buffered in memory.
 func (r *repository) patches(revisions string, paths ...string) ([]patch, error) {
-	revArgs := []string{"rev-list", "--reverse", "--no-merges", revisions}
+	var revArgs []string
 	if len(paths) > 0 {
-		revArgs = append(revArgs, "--")
-		revArgs = append(revArgs, paths...)
+		// --literal-pathspecs prevents filenames like :(magic)file from being parsed as pathspec magic, and --full-history prevents
+		// TREESAME simplification from hiding a matching commit brought in on a merged side branch.
+		revArgs = append([]string{"--literal-pathspecs", "rev-list", "--full-history", "--reverse", "--no-merges", revisions, "--"}, paths...)
+	} else {
+		revArgs = []string{"rev-list", "--reverse", "--no-merges", revisions}
 	}
 	commits, err := git(r.top, revArgs...)
 	if err != nil || commits == "" {

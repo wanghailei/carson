@@ -1,60 +1,56 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"errors"
-	"io"
 	"os"
 	"path/filepath"
 	"syscall"
 	"time"
 )
 
-// landingLockFile is the repository's landing lock, in git's common folder: held via kernel flock only while one carson lands a task,
-// so two landings never move main at once. Keeping the file in place (truncated to zero bytes on release rather than unlinked) keeps
-// one stable inode for flock across concurrent callers.
-const landingLockFile = "carson-land.lock"
+// landingLockFile holds the JSON record of the landing in progress, and landingFlockFile is the persistent zero-byte inode serialising
+// landings via kernel flock. Keeping the flock inode in place while writing and removing landingLockFile inside the flock critical
+// section gives race-free mutual exclusion without leaving an empty JSON file behind on release.
+const (
+	landingLockFile  = "carson-land.lock"
+	landingFlockFile = "carson-land.flock"
+)
 
-// lockLanding takes the landing lock for task using a non-blocking kernel flock. If another carson holds the flock, the lock file is
-// read to name the live landing. If a previous carson crashed (kernel released the flock, leaving its record behind) or a pre-flock
-// carson wrote a record, the record's liveness is checked while holding the flock so stale records are cleared without racing.
+// lockLanding takes the landing lock for task using a non-blocking kernel flock on landingFlockFile. If another carson holds the flock,
+// landingLockFile is read to name the live landing. Once the flock is held, any existing landingLockFile (left by a crashed carson or a
+// pre-flock carson) is inspected before replacing it, and release removes landingLockFile before releasing the flock.
 func (r *repository) lockLanding(m Machine, task string) (release func(), note string, err error) {
-	path := filepath.Join(r.common, landingLockFile)
+	lockPath := filepath.Join(r.common, landingLockFile)
+	flockPath := filepath.Join(r.common, landingFlockFile)
 	holder, _ := m.ownerRecord(task)
 	holder.PID, holder.Started, holder.Created = m.PID, "", time.Now().UTC()
 	if started, err := m.Processes.Started(m.PID); err == nil {
 		holder.Started = started
 	}
-	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	flockFile, err := os.OpenFile(flockPath, os.O_RDWR|os.O_CREATE, 0o644)
 	if err != nil {
 		return nil, "", refuse(failed, "the landing lock could not be taken (%v). Nothing was changed; run carson land %s again once that is cleared.", err, task)
 	}
 	unlock := func() {
-		syscall.Flock(int(file.Fd()), syscall.LOCK_UN)
-		file.Close()
+		syscall.Flock(int(flockFile.Fd()), syscall.LOCK_UN)
+		flockFile.Close()
 	}
-	if err := syscall.Flock(int(file.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		file.Close()
+	if err := syscall.Flock(int(flockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		flockFile.Close()
 		if errors.Is(err, syscall.EWOULDBLOCK) {
-			if held, found, readErr := readRecordFile(path); readErr == nil && found {
+			if held, found, readErr := readRecordFile(lockPath); readErr == nil && found {
 				return nil, "", refuse(failed, "another landing is running in this repository — %s, by %s. Run carson land %s again when it has finished. Nothing was changed.", held.Task, ownerName(held), task)
 			}
 			return nil, "", refuse(failed, "another landing is running in this repository. Run carson land %s again when it has finished. Nothing was changed.", task)
 		}
 		return nil, "", refuse(failed, "the landing lock could not be taken (%v). Nothing was changed; run carson land %s again once that is cleared.", err, task)
 	}
-	existing, err := io.ReadAll(file)
+	held, found, err := readRecordFile(lockPath)
 	if err != nil {
 		unlock()
 		return nil, "", refuse(failed, "the landing lock is held, and cannot be read (%v). Nothing was changed; run carson land %s again once that is cleared.", err, task)
 	}
-	if len(bytes.TrimSpace(existing)) > 0 {
-		var held Record
-		if err := json.Unmarshal(existing, &held); err != nil {
-			unlock()
-			return nil, "", refuse(failed, "the landing lock is held, and cannot be read (%v). Nothing was changed; run carson land %s again once that is cleared.", err, task)
-		}
+	if found {
 		state, why := m.livenessOf(held)
 		switch state {
 		case live:
@@ -66,22 +62,12 @@ func (r *repository) lockLanding(m Machine, task string) (release func(), note s
 		}
 		note = "The landing lock left by an ended carson (" + held.Task + ", by " + ownerName(held) + ") is taken over."
 	}
-	data, err := json.MarshalIndent(holder, "", "\t")
-	if err == nil {
-		err = file.Truncate(0)
-	}
-	if err == nil {
-		_, err = file.Seek(0, 0)
-	}
-	if err == nil {
-		_, err = file.Write(append(data, '\n'))
-	}
-	if err != nil {
+	if err := writeRecordFile(lockPath, holder); err != nil {
 		unlock()
 		return nil, "", refuse(failed, "the landing lock could not be written (%v). Nothing was changed; run carson land %s again once that is cleared.", err, task)
 	}
 	return func() {
-		file.Truncate(0)
+		os.Remove(lockPath)
 		unlock()
 	}, note, nil
 }

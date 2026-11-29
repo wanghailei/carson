@@ -332,6 +332,16 @@ func TestStartRefusesARelativeHome(t *testing.T) {
 	expectLine(t, out, "Not started: HOME does not name a folder, so there is no ~/.worktrees to start the task in.")
 }
 
+func TestStartRefusesAnUnobservedTerminalOwner(t *testing.T) {
+	f := newFixture(t)
+	out, code := f.runIn(environment{}, f.local, stranger{}, "start", "fix-login")
+	expectCode(t, code, 1)
+	expectLine(t, out, "Not started: your terminal process could not be observed")
+	if f.exists(f.taskFolder("fix-login")) || f.git(f.local, "branch", "--list", "fix-login") != "" {
+		t.Error("a worktree or branch was made for an unobserved terminal")
+	}
+}
+
 func TestStartRefusesAFolderInTheWay(t *testing.T) {
 	f := newFixture(t)
 	os.MkdirAll(f.taskFolder("fix-login"), 0o755)

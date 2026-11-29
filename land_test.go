@@ -309,7 +309,7 @@ func TestLandRefusesWhileALiveMergeHoldsTheLockAndTakesOverAStaleOne(t *testing.
 	out, code = f.land(dir) // process 5000 has ended
 	expectCode(t, code, 0)
 	expectLine(t, out, "The landing lock left by an ended carson (other-task, by Claude session 4e7a91d2-other) is taken over.")
-	if _, held, _ := readRecordFile(lock); held {
+	if f.exists(lock) {
 		t.Error("the merge lock was not released")
 	}
 }
@@ -557,8 +557,7 @@ func TestLandInterruptedWhileJoiningGitHubsMainEndsInOneLineAndGivesBackTheLock(
 	expectCode(t, code, 1)
 	expectLine(t, out, "Not landed: interrupted before main was fast-forwarded. fix-login still holds its 1 commit, now rebased onto main, with GitHub's main merged in")
 	lock := filepath.Join(f.git(f.local, "rev-parse", "--path-format=absolute", "--git-common-dir"), landingLockFile)
-	_, held, _ := readRecordFile(lock)
-	if held || f.git(f.local, "rev-parse", "main") != main || f.git(f.github, "rev-parse", "main") != github {
+	if f.exists(lock) || f.git(f.local, "rev-parse", "main") != main || f.git(f.github, "rev-parse", "main") != github {
 		t.Error("the lock is still held, or main moved, here or on GitHub")
 	}
 }
@@ -574,8 +573,7 @@ func TestLandInterruptedWhileBringingTheTaskUpToMainEndsInOneLineAndGivesBackThe
 	expectCode(t, code, 1)
 	expectLine(t, out, "Not landed: interrupted while bringing fix-login up to main.")
 	lock := filepath.Join(f.git(f.local, "rev-parse", "--path-format=absolute", "--git-common-dir"), landingLockFile)
-	_, held, _ := readRecordFile(lock)
-	if held || f.git(f.local, "rev-parse", "main") != github || f.git(f.github, "rev-parse", "main") != github {
+	if f.exists(lock) || f.git(f.local, "rev-parse", "main") != github || f.git(f.github, "rev-parse", "main") != github {
 		t.Error("the lock is still held, or the task reached main")
 	}
 }
@@ -901,6 +899,36 @@ func TestLandAlreadyLandedTaskBehindNewerLocalMainJoinsDivergedGitHub(t *testing
 	expectLine(t, out, "Landed foo on main by fast-forward at ")
 	if f.git(f.local, "rev-parse", "main") != f.git(f.github, "rev-parse", "main") {
 		t.Error("local main and GitHub's main differ after join")
+	}
+}
+
+// On a diverged retry where a later local landing force-added an ignored file, advancing the older task to main must not overwrite the
+// task worktree's local ignored copy.
+func TestLandAlreadyLandedTaskDoesNotOverwriteIgnoredFileWhenAdvancingToMain(t *testing.T) {
+	f := newFixture(t)
+	f.write(f.local, ".gitignore", "local.env\n")
+	f.git(f.local, "add", ".gitignore")
+	f.git(f.local, "commit", "-q", "-m", "ignore local.env")
+	f.git(f.local, "push", "-q", "github", "main")
+	foo := f.startTask("foo")
+	f.commit(foo, "foo.rb")
+	f.git(f.local, "config", "remote.github.pushurl", filepath.Join(f.root, "no-push.git"))
+	if _, code := f.land(foo); code != 1 {
+		t.Fatal("foo's push did not fail")
+	}
+	f.write(foo, "local.env", "MY_LOCAL_SECRET=1\n")
+	f.write(f.local, "local.env", "TRACKED=1\n")
+	f.git(f.local, "add", "-f", "local.env")
+	f.git(f.local, "commit", "-q", "-m", "force-add local.env on main")
+	f.git(f.local, "config", "--unset", "remote.github.pushurl")
+	f.otherMachine()
+	out, code := f.land(foo)
+	expectCode(t, code, 1)
+	if !strings.Contains(out, "bringing foo up to main failed") {
+		t.Errorf("wanted refusal protecting ignored file:\n%s", out)
+	}
+	if got, err := os.ReadFile(filepath.Join(foo, "local.env")); err != nil || string(got) != "MY_LOCAL_SECRET=1\n" {
+		t.Errorf("the ignored file in foo's worktree was overwritten: %q (%v)", got, err)
 	}
 }
 
