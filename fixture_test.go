@@ -19,9 +19,38 @@ type fixture struct {
 	local  string
 }
 
+// TestMain isolates git's global and system configuration once for the whole test binary so individual tests can run in parallel
+// without mutating process-wide environment variables.
+func TestMain(m *testing.M) {
+	home, err := os.MkdirTemp("", "carson-test-env-*")
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "carson test setup: %v\n", err)
+		os.Exit(1)
+	}
+	os.Setenv("HOME", home)
+	os.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg"))
+	os.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
+	os.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	os.Setenv("GIT_AUTHOR_NAME", "Tester")
+	os.Setenv("GIT_AUTHOR_EMAIL", "tester@example.com")
+	os.Setenv("GIT_COMMITTER_NAME", "Tester")
+	os.Setenv("GIT_COMMITTER_EMAIL", "tester@example.com")
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
+}
+
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := newEmptyFixture(t)
+	t.Parallel()
+	return newSerialFixture(t)
+}
+
+// newSerialFixture creates a fixture without marking t.Parallel, for tests that mutate process-wide state (PATH, networkLimit, or
+// signals).
+func newSerialFixture(t *testing.T) *fixture {
+	t.Helper()
+	f := newSerialEmptyFixture(t)
 	f.commit(f.local, "first.txt")
 	f.git(f.local, "push", "-q", "-u", "github", "main")
 	return f
@@ -31,20 +60,18 @@ func newFixture(t *testing.T) *fixture {
 // and local main has no commit.
 func newEmptyFixture(t *testing.T) *fixture {
 	t.Helper()
+	t.Parallel()
+	return newSerialEmptyFixture(t)
+}
+
+func newSerialEmptyFixture(t *testing.T) *fixture {
+	t.Helper()
 	root := t.TempDir()
 	// On macOS the temporary folder is reached through a link; git reports real paths, so the fixture uses them too.
 	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Worktrees go under the home folder, so the test gives carson a home of its own.
-	t.Setenv("HOME", root)
-	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(root, "gitconfig"))
-	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
-	t.Setenv("GIT_AUTHOR_NAME", "Tester")
-	t.Setenv("GIT_AUTHOR_EMAIL", "tester@example.com")
-	t.Setenv("GIT_COMMITTER_NAME", "Tester")
-	t.Setenv("GIT_COMMITTER_EMAIL", "tester@example.com")
 	f := &fixture{t: t, root: root, github: filepath.Join(root, "github.git"), local: filepath.Join(root, "local")}
 	f.git(root, "init", "-q", "--bare", "-b", "main", f.github)
 	f.git(root, "clone", "-q", f.github, f.local)

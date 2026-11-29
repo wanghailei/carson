@@ -1,10 +1,13 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 )
 
@@ -128,6 +131,21 @@ func TestAdoptTakesUpABranchLeftWithoutAWorktree(t *testing.T) {
 	expectLine(t, out, "Adopted fix-login: branch fix-login, left without a worktree with 1 commit not on main, is in "+f.taskFolder("fix-login")+", owned by Claude session 9cb74d03-a065.")
 }
 
+// A leftover branch with a slash or uppercase letters abandoned through carson abandon must be adoptable again with the command
+// carson abandon printed.
+func TestAdoptTakesUpABranchWithASlashThatWasAbandoned(t *testing.T) {
+	f := newFixture(t)
+	f.git(f.local, "switch", "-q", "-c", "feat/login")
+	f.commit(f.local, "login.rb")
+	f.git(f.local, "switch", "-q", "main")
+	out, code := f.abandon("feat/login")
+	expectCode(t, code, 0)
+	expectLine(t, out, "Kept the leftover branch feat/login, its task declared abandoned, as branch abandoned/feat/login")
+	out, code = f.adopt(claudeRunning, "feat/login")
+	expectCode(t, code, 0)
+	expectLine(t, out, "Adopted feat/login: its abandoned work, 1 commit not on main, now back on branch feat/login, is in "+f.taskFolder("feat/login")+", owned by Claude session 9cb74d03-a065.")
+}
+
 // Before the first landing there is no main, and the first task's work is all of the repository's.
 func TestTheFirstTaskIsAbandonedAdoptedAndLanded(t *testing.T) {
 	f := newEmptyFixture(t)
@@ -217,6 +235,61 @@ func TestReplaceOwnerRefusesAfterAnotherAdopterFinished(t *testing.T) {
 	}
 	if record, _, _ := readOwner(admin); record.Session != "11111111-first" {
 		t.Errorf("the record is now %+v", record)
+	}
+}
+
+// Under concurrent adoptions, exactly one adopter wins, the rest get errOwned, and carson-owner.json never disappears while another
+// process reads it.
+func TestReplaceOwnerConcurrentAdoptersNeverHideTheRecord(t *testing.T) {
+	admin := t.TempDir()
+	ended := claude("fix-login", 5000)
+	if err := createOwner(admin, ended); err != nil {
+		t.Fatal(err)
+	}
+	var wins, owned atomic.Int32
+	var missing atomic.Bool
+	doneReading := make(chan struct{})
+	var reader sync.WaitGroup
+	reader.Add(1)
+	go func() {
+		defer reader.Done()
+		for {
+			select {
+			case <-doneReading:
+				return
+			default:
+				if _, found, err := readOwner(admin); err != nil || !found {
+					missing.Store(true)
+				}
+			}
+		}
+	}()
+	var wg sync.WaitGroup
+	for i := 0; i < 8; i++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			next := claude("fix-login", 6000+id)
+			next.Session = "session-" + strconv.Itoa(id)
+			err := replaceOwner(admin, ended, next)
+			switch {
+			case err == nil:
+				wins.Add(1)
+			case errors.Is(err, errOwned):
+				owned.Add(1)
+			default:
+				t.Errorf("adopter %d unexpected error: %v", id, err)
+			}
+		}(i)
+	}
+	wg.Wait()
+	close(doneReading)
+	reader.Wait()
+	if wins.Load() != 1 || owned.Load() != 7 {
+		t.Errorf("wins=%d, errOwned=%d; wanted 1 and 7", wins.Load(), owned.Load())
+	}
+	if missing.Load() {
+		t.Error("carson-owner.json momentarily disappeared during concurrent adoption")
 	}
 }
 

@@ -350,7 +350,7 @@ func TestStatusLeavesTheIndexUntouched(t *testing.T) {
 }
 
 func TestStatusGivesUpOnASilentGitHubWithinTheLimit(t *testing.T) {
-	f := newFixture(t)
+	f := newSerialFixture(t)
 	// A remote helper that answers nothing and keeps its pipes open, as a server that accepts and never replies.
 	bin := filepath.Join(f.root, "bin")
 	os.Mkdir(bin, 0o755)
@@ -383,6 +383,21 @@ func TestStatusGroupsTwoTasksOfOneSessionAndPutsUnownedLast(t *testing.T) {
 	orphan := strings.Index(out, noOwnerHeading)
 	if strings.Count(out, "Claude session 4e7a91d2") != 1 || session < 0 || !(session < one && session < two && two < orphan) || !strings.Contains(out, "aaa-unowned at "+unowned) {
 		t.Errorf("tasks not grouped by session with the unowned last:\n%s", out)
+	}
+}
+
+func TestStatusKeepsDistinctSessionsWithTheSameShortPrefixApart(t *testing.T) {
+	f := newFixture(t)
+	first, second := f.worktree("fix-one"), f.worktree("fix-two")
+	a := claude("fix-one", 4121)
+	a.Session = "4e7a91d2-aaaa-1111"
+	b := claude("fix-two", 4122)
+	b.Session = "4e7a91d2-aaaa-2222"
+	f.own(first, a)
+	f.own(second, b)
+	out, _ := f.run(f.local, stranger{4121: "Wed Sep 30 09:00:00 2026", 4122: "Wed Sep 30 09:00:00 2026"}, "status")
+	if strings.Count(out, "Claude session 4e7a91d2-aaaa, live:") != 2 {
+		t.Errorf("two distinct sessions sharing a short prefix were merged under one heading:\n%s", out)
 	}
 }
 

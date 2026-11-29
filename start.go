@@ -99,8 +99,8 @@ func start(m Machine, args []string) int {
 // no folder in the way. It changes nothing.
 func (m Machine) prepare(name string) (string, *repository, error) {
 	home := m.Env("HOME")
-	if home == "" {
-		return "", nil, refuse(failed, "HOME is not set, so there is no ~/.worktrees to start the task in. Nothing was changed; set HOME to your home folder, then run carson start %s again.", name)
+	if !filepath.IsAbs(home) {
+		return "", nil, refuse(failed, "HOME does not name a folder, so there is no ~/.worktrees to start the task in. Nothing was changed; set HOME to your home folder, then run carson start %s again.", name)
 	}
 	repo, err := openRepository(m.Dir)
 	if errors.Is(err, errNotARepository) {

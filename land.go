@@ -79,15 +79,15 @@ func branchUnderRebase(dir string) string {
 	return ""
 }
 
-// sameOwner is whether two records name one owner: one harness session, or one terminal's shell.
+// sameOwner is whether two records name one owner: one harness session, or one observed terminal's shell.
 func sameOwner(a, b Record) bool {
 	if a.Harness != b.Harness {
 		return false
 	}
 	if a.Harness == "terminal" {
-		return a.PID == b.PID && a.Started == b.Started
+		return a.PID > 0 && a.Started != "" && a.PID == b.PID && a.Started == b.Started
 	}
-	return a.Session == b.Session
+	return a.Session != "" && a.Session == b.Session
 }
 
 // landing is one landing under way: what carson has done to the task so far, so every refusal says the state the task is left in.
@@ -406,6 +406,20 @@ func (g *landing) bringTaskUpToMain() ([]string, int, bool) {
 	if behind == 0 {
 		return nil, 0, true
 	}
+	ahead, err := r.count("main.." + t.branch)
+	if err != nil {
+		said, code := g.stop(failed, "how %s stands against main cannot be read (%s). %s. Run carson land %s again once that is cleared.", t.branch, reason(err), g.state(), t.branch)
+		return said, code, false
+	}
+	// A task already on local main that fell behind a later local landing (retrying on diverged mains) has no commits of its own to
+	// replay: advance it to main by fast-forward rather than feeding an empty plan to interactive rebase.
+	if ahead == 0 {
+		if _, err := git(t.path, "merge", "--ff-only", "-q", "main"); err != nil {
+			said, code := g.stop(failed, "bringing %s up to main failed (%s). %s. Run carson land %s again once that is cleared.", t.branch, reason(err), g.state(), t.branch)
+			return said, code, false
+		}
+		return nil, 0, true
+	}
 	merges, _ := git(t.path, "rev-list", "--merges", "main.."+t.branch)
 	if merges == "" {
 		return g.rebase()
@@ -525,10 +539,17 @@ func (g *landing) run(s step) ([]string, int, bool) {
 		return nil, 0, true
 	}
 	conflicts, _ := git(t.path, "diff", "--name-only", "--diff-filter=U")
+	if s.name == "rebase" && t.admin != "" {
+		// An exec git cherry-pick inside the rebase plan may have stopped with its own CHERRY_PICK_HEAD.
+		if _, statErr := os.Stat(filepath.Join(t.admin, "CHERRY_PICK_HEAD")); statErr == nil {
+			git(t.path, "cherry-pick", "--abort")
+		}
+	}
 	git(t.path, s.name, "--abort")
 	now, _ := git(t.path, "rev-parse", "HEAD")
 	left, _ := changes(t.path)
-	if now != before || len(left) > 0 {
+	inProgress := t.admin != "" && operationInProgress(t.admin, t.branch+"'s worktree", "carson land "+t.branch+" again") != nil
+	if now != before || len(left) > 0 || inProgress {
 		said, code := g.stop(failed, "%s failed (%s), and giving it up left %s at %s with %s, not at %s where it began. Look at git status in %s's worktree before running carson land %s again.", s.doing, reason(err), t.branch, g.repo.short(now), plural(len(left), "change"), g.repo.short(before), t.branch, t.branch)
 		return said, code, false
 	}

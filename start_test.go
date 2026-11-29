@@ -322,7 +322,14 @@ func TestStartRefusesWithoutAHome(t *testing.T) {
 	f := newFixture(t)
 	out, code := f.runIn(environment{"HOME": ""}, f.local, claudeRunning, "start", "fix-login")
 	expectCode(t, code, 1)
-	expectLine(t, out, "Not started: HOME is not set, so there is no ~/.worktrees to start the task in.")
+	expectLine(t, out, "Not started: HOME does not name a folder, so there is no ~/.worktrees to start the task in.")
+}
+
+func TestStartRefusesARelativeHome(t *testing.T) {
+	f := newFixture(t)
+	out, code := f.runIn(environment{"HOME": "relative/home"}, f.local, claudeRunning, "start", "fix-login")
+	expectCode(t, code, 1)
+	expectLine(t, out, "Not started: HOME does not name a folder, so there is no ~/.worktrees to start the task in.")
 }
 
 func TestStartRefusesAFolderInTheWay(t *testing.T) {

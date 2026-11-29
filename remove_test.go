@@ -189,6 +189,28 @@ func TestRemoveRefusesATaskWhoseChangesMainHoldsOnlyWithOtherWhitespace(t *testi
 	}
 }
 
+// A verbatim patch-id leaves out where in a file a change falls: the same edit made to another identical block on main must not count
+// as the task having landed, or carson remove would delete unlanded work.
+func TestRemoveRefusesATaskWhoseEditMatchesAnIdenticalBlockElsewhereOnMain(t *testing.T) {
+	f := newFixture(t)
+	block := "keep\nkeep\nkeep\nvalue = 1\nkeep\nkeep\nkeep\n"
+	f.write(f.local, "settings.txt", "start\n"+block+"middle\n"+block+"end\n")
+	f.git(f.local, "add", "settings.txt")
+	f.git(f.local, "commit", "-q", "-m", "Add settings")
+	f.git(f.local, "push", "-q", "github", "main")
+	dir := f.startTask("fix-login")
+	f.write(dir, "settings.txt", "start\n"+strings.Replace(block, "value = 1", "value = 2", 1)+"middle\n"+block+"end\n")
+	f.git(dir, "commit", "-q", "-am", "Set the first value")
+	f.write(f.local, "settings.txt", "start\n"+block+"middle\n"+strings.Replace(block, "value = 1", "value = 2", 1)+"end\n")
+	f.git(f.local, "commit", "-q", "-am", "Set the second value")
+	out, code := f.remove("fix-login")
+	expectCode(t, code, 2)
+	expectLine(t, out, "Not removed: fix-login holds 1 commit not on main. Land it with carson land fix-login, or abandon the task: carson abandon fix-login")
+	if !f.exists(dir) || f.git(f.local, "branch", "--list", "fix-login") == "" {
+		t.Error("the worktree or the unlanded branch was deleted")
+	}
+}
+
 // From carson#536: when a branch landed by squash moved after the check, git kept it, and carson said it held nothing main lacks.
 func TestRemoveSaysABranchThatMovedSinceItWasCheckedIsKept(t *testing.T) {
 	f := newFixture(t)
@@ -644,5 +666,30 @@ func TestRemoveNeverTakesAnotherCaseForABranch(t *testing.T) {
 	}
 	if f.git(f.local, "branch", "--list", "fix-login") == "" {
 		t.Error("fix-login was deleted")
+	}
+}
+
+func TestCopyPathCopiesFilesFoldersAndSymlinks(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	src := filepath.Join(root, "src")
+	dst := filepath.Join(root, "dst")
+	if err := os.MkdirAll(filepath.Join(src, "nested"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(src, "nested", "secret.env"), []byte("TOKEN=1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("nested/secret.env", filepath.Join(src, "link.env")); err != nil {
+		t.Fatal(err)
+	}
+	if err := copyPath(src, dst); err != nil {
+		t.Fatalf("copyPath failed: %v", err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dst, "nested", "secret.env")); err != nil || string(got) != "TOKEN=1\n" {
+		t.Errorf("copied file = %q, %v", got, err)
+	}
+	if target, err := os.Readlink(filepath.Join(dst, "link.env")); err != nil || target != "nested/secret.env" {
+		t.Errorf("copied symlink = %q, %v", target, err)
 	}
 }

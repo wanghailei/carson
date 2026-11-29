@@ -14,9 +14,6 @@ import (
 // owner that is live, or whose state is unknown, keeps its task.
 func adopt(m Machine, args []string) int {
 	name, err := oneTask(args, "carson adopt")
-	if err == nil {
-		err = newTaskName(name)
-	}
 	var said []string
 	if err == nil {
 		said, err = m.adoptTask(name)
@@ -32,12 +29,28 @@ func adopt(m Machine, args []string) int {
 }
 
 func (m Machine) adoptTask(name string) ([]string, error) {
+	if strings.EqualFold(name, "main") || strings.EqualFold(name, "master") {
+		return nil, refuse(refused, "%s is a trunk's name, not a task's.", name)
+	}
+	if name == "abandoned" {
+		return nil, refuse(refused, "abandoned is where carson keeps the branches of abandoned tasks, not a task's name.")
+	}
 	repo, err := m.repository()
 	if err != nil {
 		return nil, err
 	}
 	if t, on, found := repo.task(name); found {
 		return m.takeOver(repo, t, on)
+	}
+	// Accept any safe local branch name that already exists as a leftover or abandoned branch, so branches abandoned by carson abandon
+	// can always be adopted back; reject invalid names when nothing by that name exists.
+	existing := repo.hasBranch(name) || repo.hasBranch("abandoned/"+name)
+	if !existing {
+		if err := newTaskName(name); err != nil {
+			return nil, err
+		}
+	} else if !filepath.IsLocal(name) || strings.HasPrefix(name, ".") || strings.HasSuffix(name, "/") {
+		return nil, refuse(refused, "%q is not a safe worktree name.", name)
 	}
 	return m.takeUp(repo, name)
 }

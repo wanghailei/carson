@@ -79,10 +79,11 @@ func (r *repository) notOnMain(tip string) (int, error) {
 }
 
 // landedByChanges is whether main holds the changes of every commit at tip that it lacks, in other commits, as when a task lands by
-// rebase, or by squash of its one commit. The proof is that each commit main lacks makes, byte for byte, the changes of its own commit
-// on main's side: its verbatim patch-id is one of theirs, each of theirs answering for one of its. git cherry is no proof, since its
-// patch-ids ignore whitespace: a line indented otherwise than on main, which is other content in Python, YAML or a Makefile, would
-// pass. A merge, or a commit that changes nothing, has no patch-id, so a task holding one is never proved.
+// rebase, or by squash of its one commit. The proof is that each commit main lacks makes, byte for byte and in the same place, the
+// changes of its own commit on main's side: its verbatim patch-id nominates candidates on main, and sameChange verifies the full diff,
+// line numbers included, each of main's commits answering for at most one of the task's. git cherry is no proof, since its patch-ids
+// ignore whitespace: a line indented otherwise than on main, which is other content in Python, YAML or a Makefile, would pass. A merge,
+// or a commit that changes nothing, has no patch-id, so a task holding one is never proved.
 func (r *repository) landedByChanges(tip string) (bool, error) {
 	if r.noMainYet() {
 		return false, nil
@@ -98,19 +99,38 @@ func (r *repository) landedByChanges(tip string) (bool, error) {
 	if ahead == 0 || len(own) != ahead {
 		return false, nil
 	}
-	mains, err := r.patches(tip + "..main")
+	touched, err := r.touchedPaths("main.." + tip)
 	if err != nil {
 		return false, err
 	}
-	onMain := map[string]int{}
-	for _, p := range mains {
-		onMain[p.id]++
+	mains, err := r.patches(tip+"..main", touched...)
+	if err != nil {
+		return false, err
 	}
+	onMain := map[string][]string{}
+	for _, p := range mains {
+		onMain[p.id] = append(onMain[p.id], p.commit)
+	}
+	used := map[string]bool{}
 	for _, p := range own {
-		if onMain[p.id] == 0 {
+		matched := false
+		for _, candidate := range onMain[p.id] {
+			if used[candidate] {
+				continue
+			}
+			same, err := r.sameChange(p.commit, candidate)
+			if err != nil {
+				return false, err
+			}
+			if same {
+				used[candidate] = true
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			return false, nil
 		}
-		onMain[p.id]--
 	}
 	return true, nil
 }
@@ -121,10 +141,14 @@ func (r *repository) landedByChanges(tip string) (bool, error) {
 // answers for every commit of tip's alike to it, as git's rebase would drop every one (S14).
 func (r *repository) heldOnMain(tip string) ([]string, error) {
 	own, err := r.patches("main.." + tip)
+	if err != nil || len(own) == 0 {
+		return nil, err
+	}
+	touched, err := r.touchedPaths("main.." + tip)
 	if err != nil {
 		return nil, err
 	}
-	mains, err := r.patches(tip + "..main")
+	mains, err := r.patches(tip+"..main", touched...)
 	if err != nil {
 		return nil, err
 	}
@@ -171,20 +195,42 @@ func (r *repository) sameChange(one, other string) (bool, error) {
 // patch is a commit and its verbatim patch-id.
 type patch struct{ id, commit string }
 
-// patches are the verbatim patch-ids of the commits of revisions, oldest first, merges apart: each the hash of a commit's changes
-// exactly as made, every space kept, though not of the line numbers where they fall. A commit that changes nothing has none. diff-tree,
-// not log, writes the changes, since it reads none of the settings that change how a diff looks.
-func (r *repository) patches(revisions string) ([]patch, error) {
-	commits, err := git(r.top, "rev-list", "--reverse", "--no-merges", revisions)
+// touchedPaths lists the distinct repository paths modified by non-merge commits in revisions.
+func (r *repository) touchedPaths(revisions string) ([]string, error) {
+	commits, err := git(r.top, "rev-list", "--no-merges", revisions)
 	if err != nil || commits == "" {
 		return nil, err
 	}
-	diffs, err := gitWithInput(r.top, commits+"\n", "diff-tree", "--stdin", "-r", "-p", "--full-index")
-	if err != nil || diffs == "" {
+	out, err := gitWithInput(r.top, commits+"\n", "diff-tree", "--stdin", "--no-commit-id", "--name-only", "-r", "-z")
+	if err != nil || out == "" {
 		return nil, err
 	}
-	// git's last newline, which run drops, is part of the last line, and so of the verbatim patch-id of the last commit.
-	out, err := gitWithInput(r.top, diffs+"\n", "patch-id", "--verbatim")
+	seen := map[string]bool{}
+	var paths []string
+	for _, path := range strings.Split(strings.TrimSuffix(out, "\x00"), "\x00") {
+		if path != "" && !seen[path] {
+			seen[path] = true
+			paths = append(paths, path)
+		}
+	}
+	return paths, nil
+}
+
+// patches are the verbatim patch-ids of the commits of revisions, oldest first, merges apart: each the hash of a commit's changes
+// exactly as made, every space kept, though not of the line numbers where they fall. A commit that changes nothing has none. When paths
+// are given, only commits touching at least one of those paths are examined, and diff-tree is streamed straight into patch-id so large
+// histories are never buffered in memory.
+func (r *repository) patches(revisions string, paths ...string) ([]patch, error) {
+	revArgs := []string{"rev-list", "--reverse", "--no-merges", revisions}
+	if len(paths) > 0 {
+		revArgs = append(revArgs, "--")
+		revArgs = append(revArgs, paths...)
+	}
+	commits, err := git(r.top, revArgs...)
+	if err != nil || commits == "" {
+		return nil, err
+	}
+	out, err := gitPipe(r.top, commits+"\n", []string{"diff-tree", "--stdin", "-r", "-p", "--full-index"}, []string{"patch-id", "--verbatim"})
 	if err != nil {
 		return nil, err
 	}
@@ -196,13 +242,25 @@ func (r *repository) patches(revisions string) ([]patch, error) {
 	return found, nil
 }
 
-// changingNothing is the commits at tip that main lacks, merges apart, oldest first, that leave their parent's files as they were.
-func (r *repository) changingNothing(tip string) ([]string, error) {
-	revisions := tip
+// ownCommitArgs builds the rev-list arguments for the task's own non-merge commits at tip: those main lacks, excluding commits that
+// came from GitHub's main when the two mains diverged.
+func (r *repository) ownCommitArgs(tip string, extra ...string) []string {
+	args := append([]string{"rev-list"}, extra...)
+	args = append(args, "--no-merges", tip)
 	if !r.noMainYet() {
-		revisions = "main.." + tip
+		args = append(args, "^main")
 	}
-	commits, err := git(r.top, "rev-list", "--reverse", "--no-merges", revisions)
+	if r.remote != "" {
+		if _, err := git(r.top, "rev-parse", "--verify", "-q", "refs/remotes/"+r.remote+"/main"); err == nil {
+			args = append(args, "^refs/remotes/"+r.remote+"/main")
+		}
+	}
+	return args
+}
+
+// changingNothing is the task's own commits at tip, merges apart, oldest first, that leave their parent's files as they were.
+func (r *repository) changingNothing(tip string) ([]string, error) {
+	commits, err := git(r.top, r.ownCommitArgs(tip, "--reverse")...)
 	if err != nil {
 		return nil, err
 	}
@@ -429,16 +487,7 @@ func (r *repository) aheadBehind(tracking string) (ahead, behind int, err error)
 
 // ownCommits counts the task's own commits at tip: those main lacks, less merges and less what came from GitHub's main.
 func (r *repository) ownCommits(tip string) (int, error) {
-	args := []string{"rev-list", "--count", "--no-merges", tip}
-	if !r.noMainYet() {
-		args = append(args, "^main")
-	}
-	if r.remote != "" {
-		if _, err := git(r.top, "rev-parse", "--verify", "-q", "refs/remotes/"+r.remote+"/main"); err == nil {
-			args = append(args, "^refs/remotes/"+r.remote+"/main")
-		}
-	}
-	out, err := git(r.top, args...)
+	out, err := git(r.top, r.ownCommitArgs(tip, "--count")...)
 	if err != nil {
 		return 0, err
 	}

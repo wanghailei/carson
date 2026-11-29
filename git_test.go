@@ -48,7 +48,7 @@ func TestGitHubsWordThatTheRepositoryIsNotFoundIsKept(t *testing.T) {
 
 // Ctrl-C during a call to GitHub stops git and its helpers with it, rather than leaving them running after carson.
 func TestInterruptingACallToGitHubStopsItsHelpers(t *testing.T) {
-	f := newFixture(t)
+	f := newSerialFixture(t)
 	bin := filepath.Join(f.root, "bin")
 	os.Mkdir(bin, 0o755)
 	if err := os.WriteFile(filepath.Join(bin, "git-remote-silent"), []byte("#!/bin/sh\nsleep 21.7319\n"), 0o755); err != nil {

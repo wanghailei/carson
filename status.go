@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"unicode"
 )
@@ -39,34 +40,44 @@ func (m Machine) showTasks(repo *repository) {
 		fmt.Fprintln(m.Out, "No tasks under way.")
 		return
 	}
-	var headings, unowned []string
-	groups := map[string][]string{}
+	type group struct {
+		heading string
+		lines   []string
+	}
+	var order []string
+	var unowned []string
+	groups := map[string]*group{}
 	for _, t := range tasks {
 		line := fmt.Sprintf("%s at %s: %s", t.name(), t.path, repo.state(t))
-		heading := ""
+		key, heading := "", ""
 		if t.admin == "" {
 			heading = "Owner unknown (git keeps no administrative folder that points to it):"
+			key = "special:" + heading
 		} else if record, found, err := readOwner(t.admin); err != nil {
 			heading = "Owner record unreadable (" + err.Error() + "):"
+			key = "special:" + heading
 		} else if !found {
 			unowned = append(unowned, line)
 			continue
 		} else {
 			heading = m.ownerHeading(record)
+			key = m.ownerGroupKey(record, heading)
 		}
-		if _, seen := groups[heading]; !seen {
-			headings = append(headings, heading)
+		if _, seen := groups[key]; !seen {
+			order = append(order, key)
+			groups[key] = &group{heading: heading}
 		}
-		groups[heading] = append(groups[heading], line)
+		groups[key].lines = append(groups[key].lines, line)
 	}
 	if len(unowned) > 0 {
-		headings = append(headings, noOwnerHeading)
-		groups[noOwnerHeading] = unowned
+		order = append(order, "unowned")
+		groups["unowned"] = &group{heading: noOwnerHeading, lines: unowned}
 	}
 	fmt.Fprintln(m.Out, "Tasks:")
-	for _, heading := range headings {
-		fmt.Fprintln(m.Out, "  "+heading)
-		for _, line := range groups[heading] {
+	for _, key := range order {
+		g := groups[key]
+		fmt.Fprintln(m.Out, "  "+g.heading)
+		for _, line := range g.lines {
 			fmt.Fprintln(m.Out, "    "+line)
 		}
 	}
@@ -104,7 +115,7 @@ func (r *repository) showAbandoned(m Machine) {
 	}
 }
 
-// ownerHeading names a session and whether it is live: "Claude session 4e7a91d2 on this-mac, live:".
+// ownerHeading names a session and whether it is live: "Claude session 4e7a91d2-a065, live:".
 func (m Machine) ownerHeading(record Record) string {
 	state, why := m.livenessOf(record)
 	said := state.String()
@@ -112,6 +123,15 @@ func (m Machine) ownerHeading(record Record) string {
 		said += " (" + why + ")"
 	}
 	return capitalised(ownerName(record)) + ", " + said + ":"
+}
+
+// ownerGroupKey distinguishes owners by full session identity (or terminal process and start time) rather than by the abbreviated
+// display heading, so two distinct sessions sharing a short prefix never merge into one group.
+func (m Machine) ownerGroupKey(record Record, heading string) string {
+	if record.Harness == "terminal" {
+		return "terminal:" + strconv.Itoa(record.PID) + ":" + record.Started + ":" + heading
+	}
+	return record.Harness + ":" + record.Session + ":" + heading
 }
 
 func (t task) name() string {

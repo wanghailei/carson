@@ -309,9 +309,34 @@ func TestLandRefusesWhileALiveMergeHoldsTheLockAndTakesOverAStaleOne(t *testing.
 	out, code = f.land(dir) // process 5000 has ended
 	expectCode(t, code, 0)
 	expectLine(t, out, "The landing lock left by an ended carson (other-task, by Claude session 4e7a91d2-other) is taken over.")
-	if f.exists(lock) {
+	if _, held, _ := readRecordFile(lock); held {
 		t.Error("the merge lock was not released")
 	}
+}
+
+// Two concurrent landings in one repository are serialised by kernel flock: while the first holds the lock, the second is refused
+// naming the live holder, and once released the next caller acquires it cleanly.
+func TestLockLandingSerialisesConcurrentCallers(t *testing.T) {
+	f := newFixture(t)
+	repo, err := openRepository(f.local)
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstMachine := Machine{Dir: f.local, Env: inClaude.get, PID: 900, Processes: stranger{900: "Wed Sep 30 09:00:00 2026", 4121: "Wed Sep 30 09:00:00 2026"}}
+	release, _, err := repo.lockLanding(firstMachine, "first-task")
+	if err != nil {
+		t.Fatalf("first lock failed: %v", err)
+	}
+	secondMachine := Machine{Dir: f.local, Env: inClaude.get, PID: 901, Processes: stranger{900: "Wed Sep 30 09:00:00 2026", 901: "Wed Sep 30 09:01:00 2026", 4121: "Wed Sep 30 09:00:00 2026"}}
+	if _, _, err := repo.lockLanding(secondMachine, "second-task"); err == nil || !strings.Contains(err.Error(), "another landing is running in this repository — first-task") {
+		t.Errorf("concurrent lock got %v; wanted refusal naming first-task", err)
+	}
+	release()
+	release2, note, err := repo.lockLanding(secondMachine, "second-task")
+	if err != nil || note != "" {
+		t.Fatalf("lock after release got note=%q err=%v", note, err)
+	}
+	release2()
 }
 
 func TestLandWithoutARemoteMergesLocally(t *testing.T) {
@@ -470,7 +495,7 @@ func TestGitGivesTheReasonNotTheURLLine(t *testing.T) {
 }
 
 func TestLandWhosePushIsCutOffDoesNotClaimItFailed(t *testing.T) {
-	f := newFixture(t)
+	f := newSerialFixture(t)
 	dir := f.startTask("fix-login")
 	f.commit(dir, "login.rb")
 	bin := filepath.Join(f.root, "bin")
@@ -521,7 +546,7 @@ func (f *fixture) interruptDuring(hook string) {
 }
 
 func TestLandInterruptedWhileJoiningGitHubsMainEndsInOneLineAndGivesBackTheLock(t *testing.T) {
-	f := newFixture(t)
+	f := newSerialFixture(t)
 	dir := f.startTask("fix-login")
 	f.commit(dir, "login.rb")
 	f.commit(f.local, "merged-here.txt") // merged here, not yet pushed
@@ -532,13 +557,14 @@ func TestLandInterruptedWhileJoiningGitHubsMainEndsInOneLineAndGivesBackTheLock(
 	expectCode(t, code, 1)
 	expectLine(t, out, "Not landed: interrupted before main was fast-forwarded. fix-login still holds its 1 commit, now rebased onto main, with GitHub's main merged in")
 	lock := filepath.Join(f.git(f.local, "rev-parse", "--path-format=absolute", "--git-common-dir"), landingLockFile)
-	if f.exists(lock) || f.git(f.local, "rev-parse", "main") != main || f.git(f.github, "rev-parse", "main") != github {
+	_, held, _ := readRecordFile(lock)
+	if held || f.git(f.local, "rev-parse", "main") != main || f.git(f.github, "rev-parse", "main") != github {
 		t.Error("the lock is still held, or main moved, here or on GitHub")
 	}
 }
 
 func TestLandInterruptedWhileBringingTheTaskUpToMainEndsInOneLineAndGivesBackTheLock(t *testing.T) {
-	f := newFixture(t)
+	f := newSerialFixture(t)
 	dir := f.startTask("fix-login")
 	f.commit(dir, "login.rb")
 	f.otherMachine()
@@ -548,7 +574,8 @@ func TestLandInterruptedWhileBringingTheTaskUpToMainEndsInOneLineAndGivesBackThe
 	expectCode(t, code, 1)
 	expectLine(t, out, "Not landed: interrupted while bringing fix-login up to main.")
 	lock := filepath.Join(f.git(f.local, "rev-parse", "--path-format=absolute", "--git-common-dir"), landingLockFile)
-	if f.exists(lock) || f.git(f.local, "rev-parse", "main") != github || f.git(f.github, "rev-parse", "main") != github {
+	_, held, _ := readRecordFile(lock)
+	if held || f.git(f.local, "rev-parse", "main") != github || f.git(f.github, "rev-parse", "main") != github {
 		t.Error("the lock is still held, or the task reached main")
 	}
 }
@@ -838,5 +865,75 @@ func TestShellQuotedIsReadLiterally(t *testing.T) {
 		if err != nil || string(out) != text {
 			t.Errorf("the shell read %q as %q (%v)", text, out, err)
 		}
+	}
+}
+
+// On a diverged landing, an empty commit already on GitHub's main is GitHub's, not the local task's, so it must not be reported as
+// the task landing a commit that changes nothing.
+func TestLandDoesNotBlameTheTaskForAnEmptyCommitOnADivergedGitHubMain(t *testing.T) {
+	f := newFixture(t)
+	dir := f.startTask("fix-login")
+	f.commit(dir, "login.rb")
+	f.commit(f.local, "merged-here.txt")
+	other := f.otherClone()
+	f.git(other, "commit", "-q", "--allow-empty", "-m", "empty commit on GitHub")
+	f.git(other, "push", "-q", "origin", "main")
+	out, code := f.land(dir)
+	expectCode(t, code, 0)
+	expectNoLine(t, out, "landed changing nothing")
+}
+
+// Task foo landed on local main while offline, then task bar also landed on local main, and GitHub moved on meanwhile. Retrying
+// carson land foo must advance foo to main cleanly and join GitHub rather than running an empty interactive rebase plan.
+func TestLandAlreadyLandedTaskBehindNewerLocalMainJoinsDivergedGitHub(t *testing.T) {
+	f := newFixture(t)
+	foo := f.startTask("foo")
+	f.commit(foo, "foo.rb")
+	f.git(f.local, "config", "remote.github.pushurl", filepath.Join(f.root, "no-push.git"))
+	if _, code := f.land(foo); code != 1 {
+		t.Fatal("foo's push did not fail")
+	}
+	f.commit(f.local, "bar.rb") // a second landing moved local main ahead of foo while still offline
+	f.git(f.local, "config", "--unset", "remote.github.pushurl")
+	f.otherMachine()
+	out, code := f.land(foo)
+	expectCode(t, code, 0)
+	expectLine(t, out, "Landed foo on main by fast-forward at ")
+	if f.git(f.local, "rev-parse", "main") != f.git(f.github, "rev-parse", "main") {
+		t.Error("local main and GitHub's main differ after join")
+	}
+}
+
+// When a commit alike to one on main hits a modify/delete conflict during exec git cherry-pick -X ours, aborting the rebase must not
+// leave CHERRY_PICK_HEAD behind in the worktree.
+func TestLandAbortsNestedCherryPickConflictCleanly(t *testing.T) {
+	f := newFixture(t)
+	dir := f.startTask("fix-login")
+	f.write(dir, "first.txt", "version 2\n")
+	f.git(dir, "commit", "-q", "-am", "edit first")
+	before := f.git(dir, "rev-parse", "HEAD")
+	other := f.otherClone()
+	f.write(other, "first.txt", "version 2\n")
+	f.git(other, "commit", "-q", "-am", "same edit on main")
+	f.git(other, "rm", "-q", "first.txt")
+	f.git(other, "commit", "-q", "-m", "delete first on main")
+	f.git(other, "push", "-q", "origin", "main")
+	out, code := f.land(dir)
+	expectCode(t, code, 2)
+	gitdir := f.git(dir, "rev-parse", "--absolute-git-dir")
+	if f.exists(filepath.Join(gitdir, "CHERRY_PICK_HEAD")) {
+		t.Errorf("CHERRY_PICK_HEAD was left behind after aborting:\n%s", out)
+	}
+	if f.git(dir, "rev-parse", "HEAD") != before || f.git(dir, "status", "--porcelain") != "" {
+		t.Errorf("the worktree was not restored cleanly:\n%s", out)
+	}
+}
+
+// Two unobserved terminal records (PID 0, empty start time) must never match as the same owner.
+func TestSameOwnerRefusesTwoUnobservedTerminalRecords(t *testing.T) {
+	a := Record{Task: "fix-login", Harness: "terminal"}
+	b := Record{Task: "fix-login", Harness: "terminal"}
+	if sameOwner(a, b) {
+		t.Error("two unobserved terminal records matched as the same owner")
 	}
 }

@@ -1,13 +1,14 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
+	"syscall"
 	"time"
 )
 
@@ -41,30 +42,29 @@ func createOwner(admin string, record Record) error {
 	return createRecordFile(filepath.Join(admin, ownerFile), record)
 }
 
-// replaceOwner replaces a worktree's owner record, judged ended, with record, for an adoption. The record there is moved aside in one
-// step that only one session can make, and kept only if it is the one judged: of two sessions adopting the same task exactly one
-// succeeds, and the other gets errOwned, whether it comes while the first is adopting or after. If the new record then cannot be
-// written, the old one is put back.
+// replaceOwner replaces a worktree's owner record, judged ended, with record, for an adoption. An exclusive kernel flock on the
+// administrative folder serialises concurrent adopters, and the replacement is renamed atomically over the existing record so
+// carson-owner.json never disappears while another process reads it. Of two sessions adopting the same task, exactly one succeeds and
+// the other gets errOwned.
 func replaceOwner(admin string, judged, record Record) error {
-	path := filepath.Join(admin, ownerFile)
-	aside := path + "." + strconv.Itoa(os.Getpid()) + ".old"
-	if err := os.Rename(path, aside); err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return errOwned
-		}
+	dir, err := os.Open(admin)
+	if err != nil {
 		return err
 	}
-	if moved, found, err := readRecordFile(aside); err != nil || !found || !sameRecord(moved, judged) {
-		os.Rename(aside, path)
+	defer dir.Close()
+	if err := syscall.Flock(int(dir.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
+	defer syscall.Flock(int(dir.Fd()), syscall.LOCK_UN)
+	path := filepath.Join(admin, ownerFile)
+	current, found, err := readRecordFile(path)
+	if err != nil {
+		return err
+	}
+	if !found || !sameRecord(current, judged) {
 		return errOwned
 	}
-	if err := createRecordFile(path, record); err != nil {
-		if os.Link(aside, path) == nil {
-			os.Remove(aside)
-		}
-		return err
-	}
-	return os.Remove(aside)
+	return writeRecordFile(path, record)
 }
 
 // sameRecord is whether two records are one: the same session's process, recorded at the same moment.
@@ -86,39 +86,62 @@ func readRecordFile(path string) (Record, bool, error) {
 	if err != nil {
 		return Record{}, false, err
 	}
+	if len(bytes.TrimSpace(data)) == 0 {
+		return Record{}, false, nil
+	}
 	if err := json.Unmarshal(data, &record); err != nil {
 		return Record{}, false, fmt.Errorf("%s cannot be read: %w", path, err)
 	}
 	return record, true, nil
 }
 
-// writeAside writes the record beside path, under a name of this process's own, for renaming or linking into place.
+// writeAside writes the record beside path into a freshly created unique temporary file, so no existing file or symlink is written
+// through and concurrent writers never collide on a name.
 func writeAside(path string, record Record) (string, error) {
 	data, err := json.MarshalIndent(record, "", "\t")
 	if err != nil {
 		return "", err
 	}
-	aside := path + "." + strconv.Itoa(os.Getpid()) + ".new"
-	return aside, os.WriteFile(aside, append(data, '\n'), 0o644)
+	aside, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.new")
+	if err != nil {
+		return "", err
+	}
+	_, err = aside.Write(append(data, '\n'))
+	if err == nil {
+		err = aside.Chmod(0o644)
+	}
+	if closed := aside.Close(); err == nil {
+		err = closed
+	}
+	if err != nil {
+		os.Remove(aside.Name())
+		return "", err
+	}
+	return aside.Name(), nil
 }
 
-// writeRecordFile writes the record in one step — written aside, then renamed into place — so a crash never leaves half a record.
+// writeRecordFile writes the record in one step — written aside, then renamed into place — so a crash never leaves half a record,
+// and cleans up the temporary file if the rename fails.
 func writeRecordFile(path string, record Record) error {
 	aside, err := writeAside(path, record)
 	if err != nil {
 		return err
 	}
-	return os.Rename(aside, path)
+	if err := os.Rename(aside, path); err != nil {
+		os.Remove(aside)
+		return err
+	}
+	return nil
 }
 
 // createRecordFile writes the record only where none is, linking it into place in one step that cannot overwrite: of two writers,
 // exactly one succeeds and the other gets errOwned.
 func createRecordFile(path string, record Record) error {
 	aside, err := writeAside(path, record)
-	defer os.Remove(aside)
 	if err != nil {
 		return err
 	}
+	defer os.Remove(aside)
 	if err := os.Link(aside, path); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return errOwned

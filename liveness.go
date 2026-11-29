@@ -50,8 +50,14 @@ func (PS) Process(pid int) (int, string, error) {
 	if pid <= 0 {
 		return 0, "", fmt.Errorf("%d is no process id", pid)
 	}
-	out, err := exec.Command("ps", "-o", "ppid=,comm=", "-p", strconv.Itoa(pid)).Output()
-	fields := strings.Fields(string(out))
+	cmd := exec.Command("ps", "-o", "ppid=,comm=", "-p", strconv.Itoa(pid))
+	var out, errs bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &out, &errs
+	err := cmd.Run()
+	if complaint := firstLine(errs.String()); complaint != "" {
+		return 0, "", fmt.Errorf("ps: %s", complaint)
+	}
+	fields := strings.Fields(out.String())
 	if len(fields) < 2 {
 		if err == nil {
 			return 0, "", errNotRunning
@@ -64,7 +70,7 @@ func (PS) Process(pid int) (int, string, error) {
 	}
 	ppid, err := strconv.Atoi(fields[0])
 	if err != nil {
-		return 0, "", fmt.Errorf("ps gave no parent for %d: %q", pid, out)
+		return 0, "", fmt.Errorf("ps gave no parent for %d: %q", pid, out.String())
 	}
 	// ps may give the command's whole path, and a path may hold spaces.
 	command := strings.Join(fields[1:], " ")
