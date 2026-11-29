@@ -38,7 +38,7 @@ carson status       main, the main working tree, every task and whose it is
 
 ## Quickstart
 
-Download the build for your system — macOS or Linux, arm64 or amd64 — from the [releases](https://github.com/wanghailei/carson/releases), or install and upgrade it with mise (`mise use -g github:wanghailei/carson`, `mise upgrade --bump github:wanghailei/carson`) or Homebrew. Carson needs `git` 2.39 or later, and `lsof` for `carson remove` and `carson abandon`: it ships with macOS, and on Linux is one package — `sudo pacman -S lsof` or your package manager's equal. A GitHub remote is used when it is there.
+Download the build for your system — macOS or Linux, arm64 or amd64 — from the [releases](https://github.com/wanghailei/carson/releases), or install and upgrade it with mise (`mise use -g github:wanghailei/carson`, `mise upgrade --bump github:wanghailei/carson`) or Homebrew. If you previously used Carson 5.7 or 5.8's standalone `carson update` setup, move the old `~/.local/bin/carson` launcher aside (leaving `~/.local/share/carson` intact until you confirm), install with mise or Homebrew, and verify `which carson` points to the managed copy. Carson needs `git` 2.39 or later, and `lsof` for `carson remove` and `carson abandon`: it ships with macOS, and on Linux is one package — `sudo pacman -S lsof` or your package manager's equal. A GitHub remote is used when it is there.
 
 ```
 $ carson start xyz

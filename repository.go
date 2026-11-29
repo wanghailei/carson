@@ -451,7 +451,7 @@ func (r *repository) forwardMain(target string) (inTheWay []string, err error) {
 	if inTheWay, err = r.inTheWay(target); err != nil || len(inTheWay) > 0 {
 		return inTheWay, err
 	}
-	_, err = git(r.top, "merge", "--ff-only", "-q", target)
+	_, err = git(r.top, "merge", "--ff-only", "--no-overwrite-ignore", "-q", target)
 	return nil, err
 }
 

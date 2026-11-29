@@ -338,11 +338,11 @@ func (r *repository) inTheWay(target string) ([]string, error) {
 		if path == "" {
 			continue
 		}
-		kind := kinds[path]
+		kind, statPath := kinds[path], path
 		for held, heldKind := range kinds {
-			// An ignored or untracked folder is listed once, as the folder; and a file may arrive where a folder of files is held.
-			if kind == "" && (strings.HasSuffix(held, "/") && strings.HasPrefix(path, held) || strings.HasPrefix(held, path+"/")) {
-				kind = heldKind
+			// An ignored or untracked folder is listed once, as the folder; a file may arrive inside a held file or folder, or where a folder of files is held.
+			if kind == "" && (strings.HasSuffix(held, "/") && strings.HasPrefix(path, held) || strings.HasPrefix(path, held+"/") || strings.HasPrefix(held, path+"/")) {
+				kind, statPath = heldKind, strings.TrimSuffix(held, "/")
 			}
 		}
 		if kind == "" || kind == "modified" && unchanged[path] {
@@ -351,6 +351,10 @@ func (r *repository) inTheWay(target string) ([]string, error) {
 		item := path + " (" + kind
 		if info, err := os.Stat(filepath.Join(r.top, path)); err == nil {
 			item += ", changed " + info.ModTime().Format("15:04")
+		} else if statPath != path {
+			if info, err := os.Stat(filepath.Join(r.top, statPath)); err == nil {
+				item += ", changed " + info.ModTime().Format("15:04")
+			}
 		}
 		found = append(found, item+")")
 	}

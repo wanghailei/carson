@@ -248,6 +248,29 @@ func TestLandRefusesToOverwriteWhatTheMainTreeHolds(t *testing.T) {
 	}
 }
 
+func TestLandRefusesToOverwriteAnIgnoredFileWhereAFolderArrives(t *testing.T) {
+	f := newFixture(t)
+	f.write(f.local, ".gitignore", "/build\n")
+	f.git(f.local, "add", ".gitignore")
+	f.git(f.local, "commit", "-q", "-m", "ignore build")
+	f.git(f.local, "push", "-q", "github", "main")
+	dir := f.startTask("fix-login")
+	if err := os.MkdirAll(filepath.Join(dir, "build"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.write(dir, "build/output.txt", "from task\n")
+	f.git(dir, "add", "-f", "build/output.txt")
+	f.git(dir, "commit", "-q", "-m", "add build/output.txt")
+	f.write(f.local, "build", "local ignored file\n")
+	main := f.git(f.local, "rev-parse", "main")
+	out, code := f.land(dir)
+	expectCode(t, code, 2)
+	expectLine(t, out, "Not landed: fast-forwarding main would overwrite what the main working tree holds in build/output.txt (ignored")
+	if content, _ := os.ReadFile(filepath.Join(f.local, "build")); string(content) != "local ignored file\n" || f.git(f.local, "rev-parse", "main") != main {
+		t.Errorf("the ignored file or main was changed: %q", content)
+	}
+}
+
 func TestLandJoinsDivergedMains(t *testing.T) {
 	f := newFixture(t)
 	dir := f.startTask("fix-login")
