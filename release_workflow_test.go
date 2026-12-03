@@ -101,6 +101,7 @@ func TestWhenReleaseVerifyStepRunsItAcceptsValidAndSignedTagsAndRejectsInvalidOn
 		tag := "v" + Version
 		runCmd(t, repo, nil, "git", "tag", "-a", tag, "-m", "Release headline\n\n- bullet one\n- bullet two")
 		tagObject := strings.TrimSpace(runCmd(t, repo, nil, "git", "rev-parse", "refs/tags/"+tag))
+		runCmd(t, repo, nil, "git", "push", "-q", "origin", "refs/tags/"+tag)
 		runCmd(t, repo, nil, "git", "checkout", "-q", tag)
 
 		out, notes, ghOut, err := runVerify(t, repo, "tag", tag)
@@ -115,6 +116,40 @@ func TestWhenReleaseVerifyStepRunsItAcceptsValidAndSignedTagsAndRejectsInvalidOn
 		}
 	})
 
+	t.Run("annotated tag overwritten by checkout commit refspec succeeds", func(t *testing.T) {
+		repo, origin := setupRepo(t)
+		tag := "v" + Version
+		runCmd(t, repo, nil, "git", "tag", "-a", tag, "-m", "Release headline\n\n- fetched from origin")
+		tagObject := strings.TrimSpace(runCmd(t, repo, nil, "git", "rev-parse", "refs/tags/"+tag))
+		commit := strings.TrimSpace(runCmd(t, repo, nil, "git", "rev-parse", "HEAD"))
+		runCmd(t, repo, nil, "git", "push", "-q", "origin", "refs/tags/"+tag)
+
+		// Reproduce actions/checkout@v4 on a tag push: it fetches +<commit>:refs/tags/<tag>,
+		// leaving the local tag ref pointing to the commit object instead of the remote tag object.
+		checkout := filepath.Join(t.TempDir(), "checkout")
+		if err := os.Mkdir(checkout, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runCmd(t, checkout, nil, "git", "init", "-q")
+		runCmd(t, checkout, nil, "git", "remote", "add", "origin", origin)
+		runCmd(t, checkout, nil, "git", "-c", "protocol.version=2", "fetch", "--no-tags", "--prune", "--no-recurse-submodules", "origin", "+"+commit+":refs/tags/"+tag)
+		runCmd(t, checkout, nil, "git", "checkout", "-q", "--force", "refs/tags/"+tag)
+		if got := strings.TrimSpace(runCmd(t, checkout, nil, "git", "cat-file", "-t", "refs/tags/"+tag)); got != "commit" {
+			t.Fatalf("precondition failed: expected local tag ref to be overwritten as commit, got %q", got)
+		}
+
+		out, notes, ghOut, err := runVerify(t, checkout, "tag", tag)
+		if err != nil {
+			t.Fatalf("expected annotated tag on origin to pass after checkout commit fetch, got %v:\n%s", err, out)
+		}
+		if !strings.Contains(notes, "- fetched from origin") {
+			t.Fatalf("release notes missing annotated tag body: %q", notes)
+		}
+		if !strings.Contains(ghOut, "tag_object="+tagObject) {
+			t.Fatalf("GITHUB_OUTPUT missing tag_object=%s: %q", tagObject, ghOut)
+		}
+	})
+
 	t.Run("signed annotated tag strips signature from notes", func(t *testing.T) {
 		repo, _ := setupRepo(t)
 		tag := "v" + Version
@@ -122,6 +157,7 @@ func TestWhenReleaseVerifyStepRunsItAcceptsValidAndSignedTagsAndRejectsInvalidOn
 		signedTag := fmt.Sprintf("object %s\ntype commit\ntag %s\ntagger Tester <tester@example.com> 1700000000 +0000\n\nSigned headline\n\n- change one\n\n-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n", commit, tag)
 		hash := strings.TrimSpace(runCmdWithStdin(t, repo, signedTag, "git", "hash-object", "-t", "tag", "-w", "--stdin"))
 		runCmd(t, repo, nil, "git", "update-ref", "refs/tags/"+tag, hash)
+		runCmd(t, repo, nil, "git", "push", "-q", "origin", "refs/tags/"+tag)
 		runCmd(t, repo, nil, "git", "checkout", "-q", tag)
 
 		out, notes, _, err := runVerify(t, repo, "tag", tag)
@@ -143,6 +179,7 @@ func TestWhenReleaseVerifyStepRunsItAcceptsValidAndSignedTagsAndRejectsInvalidOn
 		emptySignedTag := fmt.Sprintf("object %s\ntype commit\ntag %s\ntagger Tester <tester@example.com> 1700000000 +0000\n\n-----BEGIN SSH SIGNATURE-----\nAAAA\n-----END SSH SIGNATURE-----\n", commit, tag)
 		hash := strings.TrimSpace(runCmdWithStdin(t, repo, emptySignedTag, "git", "hash-object", "-t", "tag", "-w", "--stdin"))
 		runCmd(t, repo, nil, "git", "update-ref", "refs/tags/"+tag, hash)
+		runCmd(t, repo, nil, "git", "push", "-q", "origin", "refs/tags/"+tag)
 		runCmd(t, repo, nil, "git", "checkout", "-q", tag)
 
 		out, _, _, err := runVerify(t, repo, "tag", tag)
@@ -155,11 +192,37 @@ func TestWhenReleaseVerifyStepRunsItAcceptsValidAndSignedTagsAndRejectsInvalidOn
 		repo, _ := setupRepo(t)
 		tag := "v" + Version
 		runCmd(t, repo, nil, "git", "tag", tag)
+		runCmd(t, repo, nil, "git", "push", "-q", "origin", "refs/tags/"+tag)
 		runCmd(t, repo, nil, "git", "checkout", "-q", tag)
 
 		out, _, _, err := runVerify(t, repo, "tag", tag)
 		if err == nil || !strings.Contains(out, "annotated tag") {
 			t.Fatalf("expected lightweight tag rejection, got err=%v output=%q", err, out)
+		}
+	})
+
+	t.Run("moved remote tag is rejected", func(t *testing.T) {
+		repo, origin := setupRepo(t)
+		tag := "v" + Version
+		firstCommit := strings.TrimSpace(runCmd(t, repo, nil, "git", "rev-parse", "HEAD"))
+		runCmd(t, repo, nil, "git", "tag", "-a", tag, "-m", "Original release")
+		runCmd(t, repo, nil, "git", "push", "-q", "origin", "refs/tags/"+tag)
+
+		// Move the tag on origin to a newer commit while the checkout remains on the first commit.
+		mover := filepath.Join(t.TempDir(), "mover")
+		runCmd(t, t.TempDir(), nil, "git", "clone", "-q", origin, mover)
+		writeFile(t, filepath.Join(mover, "moved.txt"), "moved\n")
+		runCmd(t, mover, nil, "git", "add", "moved.txt")
+		runCmd(t, mover, nil, "git", "commit", "-q", "-m", "second commit")
+		runCmd(t, mover, nil, "git", "push", "-q", "origin", "main")
+		runCmd(t, mover, nil, "git", "tag", "-f", "-a", tag, "-m", "Moved release")
+		runCmd(t, mover, nil, "git", "push", "-q", "--force", "origin", "refs/tags/"+tag)
+
+		runCmd(t, repo, nil, "git", "checkout", "-q", firstCommit)
+
+		out, _, _, err := runVerify(t, repo, "tag", tag)
+		if err == nil || !strings.Contains(out, "does not match tag") {
+			t.Fatalf("expected moved remote tag rejection, got err=%v output=%q", err, out)
 		}
 	})
 
@@ -171,6 +234,7 @@ func TestWhenReleaseVerifyStepRunsItAcceptsValidAndSignedTagsAndRejectsInvalidOn
 		runCmd(t, repo, nil, "git", "add", "unlanded.txt")
 		runCmd(t, repo, nil, "git", "commit", "-q", "-m", "off main")
 		runCmd(t, repo, nil, "git", "tag", "-a", tag, "-m", "Off-main release")
+		runCmd(t, repo, nil, "git", "push", "-q", "origin", "refs/tags/"+tag)
 
 		out, _, _, err := runVerify(t, repo, "tag", tag)
 		if err == nil || !strings.Contains(out, "not reachable from origin/main") {

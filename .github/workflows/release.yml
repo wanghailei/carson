@@ -52,6 +52,10 @@ jobs:
             exit 1
           fi
 
+          # actions/checkout@v4 fetches +<commit>:refs/tags/$tag on tag pushes, overwriting the local tag ref with a
+          # lightweight commit ref even when the remote tag is annotated. Re-fetch the real remote tag ref from origin.
+          git fetch --no-tags --force origin "+refs/tags/$tag:refs/tags/$tag"
+
           if [[ "$(git cat-file -t "refs/tags/$tag")" != "tag" ]]; then
             echo "Not released: $tag must be an annotated tag carrying the release notes (git tag -a $tag -F <notes-file>)." >&2
             exit 1
@@ -68,7 +72,7 @@ jobs:
             exit 1
           fi
 
-          # Fetch origin/main explicitly: on a tag push actions/checkout fetches the tag ref, not necessarily refs/remotes/origin/main.
+          # Fetch origin/main explicitly: on a tag push actions/checkout does not necessarily populate refs/remotes/origin/main.
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           tag_object="$(git rev-parse --verify "refs/tags/$tag")"
           tag_commit="$(git rev-parse --verify "refs/tags/$tag^{commit}")"
