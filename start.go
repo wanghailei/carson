@@ -105,19 +105,23 @@ func start(m Machine, args []string) int {
 	return done
 }
 
-// prepare finds the repository and checks the task can start there: a home for its worktree, a main to start from, a free name, and
-// no folder in the way. It changes nothing.
+// prepare finds the repository and checks the task can start there: a home for its worktree, not a Pi-managed package clone, a main
+// to start from, a free name, and no folder in the way. It changes nothing.
 func (m Machine) prepare(name string) (string, *repository, error) {
 	home := m.Env("HOME")
 	if !filepath.IsAbs(home) {
 		return "", nil, refuse(failed, "HOME does not name a folder, so there is no ~/.worktrees to start the task in. Nothing was changed; set HOME to your home folder, then run carson start %s again.", name)
 	}
+	home = filepath.Clean(home)
 	repo, err := openRepository(m.Dir)
 	if errors.Is(err, errNotARepository) {
 		return "", nil, refuse(failed, notARepository, m.Dir)
 	}
 	if err != nil {
 		return "", nil, refuse(failed, unreadableRepository, reason(err))
+	}
+	if m.piManagedClone(repo, home) {
+		return "", nil, refuse(refused, "%s is a Pi-managed package clone: Pi can reset or remove its git metadata on package updates, taking any worktrees with it. Nothing was changed; run carson start %s from your regular development checkout instead.", repo.top, name)
 	}
 	if missing := repo.mainMissing(); missing != "" {
 		return "", nil, refuse(failed, "%s. Nothing was changed.", missing)
@@ -128,11 +132,141 @@ func (m Machine) prepare(name string) (string, *repository, error) {
 	if err := repo.nameTaken(m, name); err != nil {
 		return "", nil, err
 	}
-	folder := repo.taskFolder(filepath.Clean(home), name)
+	folder := repo.taskFolder(home, name)
 	if _, err := os.Lstat(folder); err == nil {
 		return "", nil, refuse(refused, "%s already exists, and is not a worktree of this task. Nothing was changed; move that folder out of the way, or choose another name.", folder)
 	}
 	return folder, repo, nil
+}
+
+// piManagedClone reports whether repo lives inside a Pi-managed Git package root. Pi clones packages into its own git and temporary
+// extension folders (and into project-scoped .pi/git folders) and may reset or remove those clones on package updates, taking any
+// worktrees rooted in their git metadata with them.
+func (m Machine) piManagedClone(repo *repository, home string) bool {
+	candidates := pathVariants(repo.common, repo.top)
+	for _, candidate := range candidates {
+		if underProjectPiGit(candidate) {
+			return true
+		}
+	}
+	for _, agentFolder := range m.piAgentFolders(home) {
+		gitRoots := pathVariants(filepath.Join(agentFolder, "git"))
+		temporaryExtensionRoots := pathVariants(filepath.Join(agentFolder, "tmp", "extensions"))
+		for _, candidate := range candidates {
+			for _, root := range gitRoots {
+				if withinFolder(candidate, root) {
+					return true
+				}
+			}
+			for _, root := range temporaryExtensionRoots {
+				if withinPiTemporaryGitExtension(candidate, root) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// piAgentFolders returns the Pi agent folders whose git and temporary extension package roots start refuses: the default ~/.pi/agent
+// (regardless of whether PI_SESSION_ID is set), plus PI_CODING_AGENT_DIR when configured.
+func (m Machine) piAgentFolders(home string) []string {
+	folders := []string{filepath.Join(home, ".pi", "agent")}
+	if configured := strings.TrimSpace(m.Env("PI_CODING_AGENT_DIR")); configured != "" {
+		if expanded := expandPiAgentFolder(configured, home, m.Dir); !slices.Contains(folders, expanded) {
+			folders = append(folders, expanded)
+		}
+	}
+	return folders
+}
+
+// expandPiAgentFolder expands a leading ~ or ~/ against home (matching Pi's PI_CODING_AGENT_DIR handling) and cleans relative paths
+// and trailing slashes.
+func expandPiAgentFolder(configured, home, workingFolder string) string {
+	switch {
+	case configured == "~":
+		return home
+	case strings.HasPrefix(configured, "~/") || strings.HasPrefix(configured, "~"+string(filepath.Separator)):
+		return filepath.Join(home, configured[2:])
+	case filepath.IsAbs(configured):
+		return filepath.Clean(configured)
+	default:
+		return filepath.Join(filepath.Clean(workingFolder), configured)
+	}
+}
+
+// pathVariants returns each non-empty path in its cleaned form and, when symlinks resolve elsewhere, its symlink-resolved form.
+func pathVariants(paths ...string) []string {
+	var variants []string
+	add := func(path string) {
+		if path != "" && !slices.Contains(variants, path) {
+			variants = append(variants, path)
+		}
+	}
+	for _, path := range paths {
+		if path == "" {
+			continue
+		}
+		cleaned := filepath.Clean(path)
+		add(cleaned)
+		if resolved := resolveExisting(cleaned); resolved != "" {
+			add(resolved)
+		}
+	}
+	return variants
+}
+
+// resolveExisting evaluates symlinks along path as far as its deepest existing ancestor allows, so a symlinked HOME or agent folder
+// still resolves even when nested folders such as tmp/extensions do not exist yet.
+func resolveExisting(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return filepath.Clean(resolved)
+	}
+	var tail []string
+	current := filepath.Clean(path)
+	for {
+		parent := filepath.Dir(current)
+		if parent == current {
+			return ""
+		}
+		tail = append(tail, filepath.Base(current))
+		current = parent
+		if resolved, err := filepath.EvalSymlinks(current); err == nil {
+			slices.Reverse(tail)
+			parts := append([]string{filepath.Clean(resolved)}, tail...)
+			return filepath.Join(parts...)
+		}
+	}
+}
+
+// withinFolder reports whether path is root or lies beneath it.
+func withinFolder(path, root string) bool {
+	relative, err := filepath.Rel(root, path)
+	if err != nil {
+		return false
+	}
+	return relative == "." || (relative != ".." && !strings.HasPrefix(relative, ".."+string(filepath.Separator)))
+}
+
+// withinPiTemporaryGitExtension reports whether path lies inside a git-* folder beneath Pi's tmp/extensions root.
+func withinPiTemporaryGitExtension(path, extensionsRoot string) bool {
+	relative, err := filepath.Rel(extensionsRoot, path)
+	if err != nil || relative == "." || relative == ".." || strings.HasPrefix(relative, ".."+string(filepath.Separator)) {
+		return false
+	}
+	first, _, _ := strings.Cut(relative, string(filepath.Separator))
+	return strings.HasPrefix(first, "git-")
+}
+
+// underProjectPiGit reports whether path lies under a project-scoped .pi/git directory segment.
+func underProjectPiGit(path string) bool {
+	parts := strings.Split(filepath.ToSlash(filepath.Clean(path)), "/")
+	for i := 0; i+1 < len(parts); i++ {
+		if parts[i] == ".pi" && parts[i+1] == "git" {
+			return true
+		}
+	}
+	return false
 }
 
 // nameTaken says why a task name is not free — a worktree holds its branch, or the branch exists — or nil when it is free.

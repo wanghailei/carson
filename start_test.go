@@ -784,3 +784,256 @@ func TestStartRefusesANameGitCannotTellFromABranchByCase(t *testing.T) {
 	expectCode(t, code, 2)
 	expectLine(t, out, "Not started: branch Fix-Login exists, and differs from fix-login only in case, which git cannot always tell apart; choose another name.")
 }
+
+// cloneAt clones f.github into path with the remote named github, matching f.local.
+func (f *fixture) cloneAt(path string) string {
+	f.t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		f.t.Fatal(err)
+	}
+	f.git(f.root, "clone", "-q", f.github, path)
+	f.git(path, "remote", "rename", "origin", "github")
+	return path
+}
+
+func expectPiCloneRefused(t *testing.T, out string, code int, cloneTop, task string) {
+	t.Helper()
+	expectCode(t, code, 2)
+	expectLine(t, out, "Not started: "+cloneTop+" is a Pi-managed package clone:")
+	for _, want := range []string{
+		"git metadata",
+		"Nothing was changed; run carson start " + task + " from your regular development checkout instead.",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("expected %q in:\n%s", want, out)
+		}
+	}
+}
+
+func TestStartRefusesPiManagedUserCloneWithoutSideEffectsOrNetwork(t *testing.T) {
+	f := newFixture(t)
+	clone := f.cloneAt(filepath.Join(f.root, ".pi", "agent", "git", "github.com", "example", "pkg"))
+	// Advance GitHub's main so any fetch or fast-forward would move refs, and also test in a plain terminal without PI_SESSION_ID.
+	f.otherMachine()
+	beforeRefs := f.git(clone, "for-each-ref")
+	beforeWorktrees := f.git(clone, "worktree", "list", "--porcelain")
+
+	out, code := f.runIn(environment{}, clone, claudeRunning, "start", "fix-login")
+	expectPiCloneRefused(t, out, code, clone, "fix-login")
+
+	if afterRefs := f.git(clone, "for-each-ref"); afterRefs != beforeRefs {
+		t.Errorf("refs changed on refused start:\nbefore:\n%s\nafter:\n%s", beforeRefs, afterRefs)
+	}
+	if afterWorktrees := f.git(clone, "worktree", "list", "--porcelain"); afterWorktrees != beforeWorktrees {
+		t.Errorf("worktrees changed on refused start:\nbefore:\n%s\nafter:\n%s", beforeWorktrees, afterWorktrees)
+	}
+	if f.exists(filepath.Join(f.root, ".worktrees")) {
+		t.Error("~/.worktrees was created on refused start")
+	}
+	if f.exists(filepath.Join(clone, ".git", "worktrees")) {
+		t.Error("worktree administrative metadata or owner record was created on refused start")
+	}
+
+	// Even when the Pi clone has no main branch (detached HEAD) and an unreachable remote, refusal happens before mainMissing and network calls.
+	f.git(clone, "remote", "set-url", "github", filepath.Join(f.root, "no-such-repository.git"))
+	f.git(clone, "switch", "-q", "--detach")
+	f.git(clone, "branch", "-D", "main")
+	out, code = f.runIn(inClaude, clone, claudeRunning, "start", "fix-login")
+	expectPiCloneRefused(t, out, code, clone, "fix-login")
+}
+
+func TestStartRefusesLinkedWorktreeOutsidePiWhoseCommonDirIsInsidePiClone(t *testing.T) {
+	f := newFixture(t)
+	clone := f.cloneAt(filepath.Join(f.root, ".pi", "agent", "git", "github.com", "example", "pkg"))
+	outside := filepath.Join(f.root, "outside-worktree")
+	f.git(clone, "worktree", "add", "-q", "-b", "existing-task", outside, "main")
+
+	out, code := f.runIn(inClaude, outside, claudeRunning, "start", "fix-login")
+	expectPiCloneRefused(t, out, code, clone, "fix-login")
+	if f.git(clone, "branch", "--list", "fix-login") != "" {
+		t.Error("branch fix-login was created")
+	}
+}
+
+func TestStartRefusesNestedSubdirectoryInsidePiClone(t *testing.T) {
+	f := newFixture(t)
+	clone := f.cloneAt(filepath.Join(f.root, ".pi", "agent", "git", "github.com", "example", "pkg"))
+	nested := filepath.Join(clone, "skills", "nested", "deep")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	out, code := f.runIn(inClaude, nested, claudeRunning, "start", "fix-login")
+	expectPiCloneRefused(t, out, code, clone, "fix-login")
+	if f.git(clone, "branch", "--list", "fix-login") != "" {
+		t.Error("branch fix-login was created")
+	}
+}
+
+func TestStartRefusesPiCloneAccessedThroughSymlinks(t *testing.T) {
+	t.Run("symlink pointing into clone", func(t *testing.T) {
+		f := newFixture(t)
+		clone := f.cloneAt(filepath.Join(f.root, ".pi", "agent", "git", "github.com", "example", "pkg"))
+		link := filepath.Join(f.root, "link-to-pkg")
+		if err := os.Symlink(clone, link); err != nil {
+			t.Fatal(err)
+		}
+
+		out, code := f.runIn(inClaude, link, claudeRunning, "start", "fix-login")
+		expectPiCloneRefused(t, out, code, clone, "fix-login")
+	})
+
+	t.Run("symlinked HOME", func(t *testing.T) {
+		f := newFixture(t)
+		realHome := filepath.Join(f.root, "real-home")
+		clone := f.cloneAt(filepath.Join(realHome, ".pi", "agent", "git", "github.com", "example", "pkg"))
+		homeLink := filepath.Join(f.root, "home-link")
+		if err := os.Symlink(realHome, homeLink); err != nil {
+			t.Fatal(err)
+		}
+
+		out, code := f.runIn(environment{"HOME": homeLink, "CLAUDE_CODE_SESSION_ID": "9cb74d03-a065-48ca", "CLAUDE_PID": "4121"}, clone, claudeRunning, "start", "fix-login")
+		expectPiCloneRefused(t, out, code, clone, "fix-login")
+	})
+
+	t.Run("symlinked .pi/agent", func(t *testing.T) {
+		f := newFixture(t)
+		externalAgent := filepath.Join(f.root, "external-pi-agent")
+		clone := f.cloneAt(filepath.Join(externalAgent, "git", "github.com", "example", "pkg"))
+		if err := os.MkdirAll(filepath.Join(f.root, ".pi"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(externalAgent, filepath.Join(f.root, ".pi", "agent")); err != nil {
+			t.Fatal(err)
+		}
+
+		out, code := f.runIn(inClaude, clone, claudeRunning, "start", "fix-login")
+		expectPiCloneRefused(t, out, code, clone, "fix-login")
+	})
+}
+
+func TestStartRefusesCustomPiCodingAgentDirClones(t *testing.T) {
+	t.Run("absolute PI_CODING_AGENT_DIR with trailing slash", func(t *testing.T) {
+		f := newFixture(t)
+		customAgent := filepath.Join(f.root, "custom-pi")
+		clone := f.cloneAt(filepath.Join(customAgent, "git", "github.com", "example", "pkg"))
+
+		env := environment{"PI_CODING_AGENT_DIR": customAgent + "/"}
+		out, code := f.runIn(env, clone, claudeRunning, "start", "fix-login")
+		expectPiCloneRefused(t, out, code, clone, "fix-login")
+	})
+
+	t.Run("tilde-prefixed PI_CODING_AGENT_DIR", func(t *testing.T) {
+		f := newFixture(t)
+		clone := f.cloneAt(filepath.Join(f.root, "my-pi-agent", "git", "github.com", "example", "pkg"))
+
+		env := environment{"PI_CODING_AGENT_DIR": "~/my-pi-agent/"}
+		out, code := f.runIn(env, clone, claudeRunning, "start", "fix-login")
+		expectPiCloneRefused(t, out, code, clone, "fix-login")
+	})
+
+	t.Run("bare tilde PI_CODING_AGENT_DIR", func(t *testing.T) {
+		f := newFixture(t)
+		clone := f.cloneAt(filepath.Join(f.root, "git", "github.com", "example", "pkg"))
+
+		env := environment{"PI_CODING_AGENT_DIR": "~"}
+		out, code := f.runIn(env, clone, claudeRunning, "start", "fix-login")
+		expectPiCloneRefused(t, out, code, clone, "fix-login")
+	})
+
+	t.Run("relative PI_CODING_AGENT_DIR", func(t *testing.T) {
+		f := newFixture(t)
+		clone := f.cloneAt(filepath.Join(f.root, "rel-pi", "git", "github.com", "example", "pkg"))
+
+		env := environment{"PI_CODING_AGENT_DIR": "../../../../../rel-pi/"}
+		out, code := f.runIn(env, clone, claudeRunning, "start", "fix-login")
+		expectPiCloneRefused(t, out, code, clone, "fix-login")
+	})
+}
+
+func TestStartRefusesTemporaryPiGitPackageClones(t *testing.T) {
+	t.Run("under default agent dir", func(t *testing.T) {
+		f := newFixture(t)
+		clone := f.cloneAt(filepath.Join(f.root, ".pi", "agent", "tmp", "extensions", "git-github.com", "deadbeef", "pkg"))
+
+		out, code := f.runIn(inClaude, clone, claudeRunning, "start", "fix-login")
+		expectPiCloneRefused(t, out, code, clone, "fix-login")
+	})
+
+	t.Run("under PI_CODING_AGENT_DIR", func(t *testing.T) {
+		f := newFixture(t)
+		customAgent := filepath.Join(f.root, "custom-pi")
+		clone := f.cloneAt(filepath.Join(customAgent, "tmp", "extensions", "git-gitlab.com", "cafebabe", "pkg"))
+
+		env := environment{"PI_CODING_AGENT_DIR": customAgent}
+		out, code := f.runIn(env, clone, claudeRunning, "start", "fix-login")
+		expectPiCloneRefused(t, out, code, clone, "fix-login")
+	})
+}
+
+func TestStartRefusesProjectScopedPiGitPackageClone(t *testing.T) {
+	f := newFixture(t)
+	project := f.cloneAt(filepath.Join(f.root, "Dev", "app"))
+	clone := f.cloneAt(filepath.Join(project, ".pi", "git", "github.com", "example", "pkg"))
+
+	out, code := f.runIn(environment{}, clone, claudeRunning, "start", "fix-login")
+	expectPiCloneRefused(t, out, code, clone, "fix-login")
+
+	// The enclosing project repository itself is still a regular checkout and starts normally.
+	out, code = f.runIn(inClaude, project, claudeRunning, "start", "fix-login")
+	expectCode(t, code, 0)
+	expectLine(t, out, "Started fix-login from local main at ")
+}
+
+func TestStartAllowsRegularCheckoutOfSameRemoteAndUnrelatedRepository(t *testing.T) {
+	f := newFixture(t)
+	// Both a Pi-managed clone and a regular development checkout share f.github as their upstream remote.
+	_ = f.cloneAt(filepath.Join(f.root, ".pi", "agent", "git", "github.com", "example", "pkg"))
+	regular := f.cloneAt(filepath.Join(f.root, "Dev", "pkg"))
+
+	env := environment{
+		"PI_SESSION_ID":          "01a0f100-a845",
+		"PI_CODING_AGENT_DIR":    filepath.Join(f.root, "custom-pi"),
+		"CLAUDE_CODE_SESSION_ID": "9cb74d03-a065-48ca",
+		"CLAUDE_PID":             "4121",
+	}
+	out, code := f.runIn(env, regular, claudeRunning, "start", "fix-login")
+	expectCode(t, code, 0)
+	expectLine(t, out, "Started fix-login from local main at ")
+
+	// An unrelated repository starts normally as well.
+	out, code = f.runIn(env, f.local, claudeRunning, "start", "other-task")
+	expectCode(t, code, 0)
+	expectLine(t, out, "Started other-task from local main at ")
+}
+
+func TestStatusAndRecoveryCommandsStillWorkOnPiManagedClone(t *testing.T) {
+	f := newFixture(t)
+	clone := f.cloneAt(filepath.Join(f.root, ".pi", "agent", "git", "github.com", "example", "pkg"))
+
+	out, code := f.runIn(inClaude, clone, claudeRunning, "status")
+	expectCode(t, code, 0)
+	expectLine(t, out, "main: at "+f.short(clone, "main")+", the same as GitHub's.")
+	expectLine(t, out, "Main working tree: on main, clean.")
+
+	// Existing worktrees rooted in a Pi clone can still be adopted, landed, removed, or abandoned for recovery.
+	recoveryWorktree := filepath.Join(f.root, "recovery-worktree")
+	f.git(clone, "worktree", "add", "-q", "-b", "recover-work", recoveryWorktree, "main")
+	f.own(recoveryWorktree, Record{Task: "recover-work", Harness: "claude", Session: "4e7a91d2-ended", PID: 5000, Started: "Wed Sep 30 07:00:00 2026"})
+	f.commit(recoveryWorktree, "recover.txt")
+
+	out, code = f.runIn(inClaude, clone, claudeRunning, "adopt", "recover-work")
+	expectCode(t, code, 0)
+	out, code = f.runIn(inClaude, recoveryWorktree, claudeRunning, "land", "recover-work")
+	expectCode(t, code, 0)
+	out, code = f.runIn(inClaude, clone, claudeRunning, "remove", "recover-work")
+	expectCode(t, code, 0)
+
+	abandonWorktree := filepath.Join(f.root, "abandon-worktree")
+	f.git(clone, "worktree", "add", "-q", "-b", "leave-work", abandonWorktree, "main")
+	f.own(abandonWorktree, Record{Task: "leave-work", Harness: "claude", Session: "9cb74d03-a065-48ca", PID: 4121, Started: "Wed Sep 30 09:00:00 2026"})
+	f.commit(abandonWorktree, "draft.txt")
+
+	out, code = f.runIn(inClaude, clone, claudeRunning, "abandon", "leave-work")
+	expectCode(t, code, 0)
+}
