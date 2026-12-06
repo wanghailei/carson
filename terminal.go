@@ -14,3 +14,8 @@ func isTerminal(file *os.File) bool {
 	_, _, errno := syscall.Syscall(syscall.SYS_IOCTL, file.Fd(), getTerminalSettings, uintptr(unsafe.Pointer(&settings)))
 	return errno == 0
 }
+
+// atTerminal is whether carson runs at a terminal a person types in: its input and its output both a terminal.
+func atTerminal(input, output *os.File) bool {
+	return isTerminal(input) && isTerminal(output)
+}

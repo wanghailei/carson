@@ -56,7 +56,7 @@ type Machine struct {
 
 // ThisMachine is the machine carson runs on, as the command sees it.
 func ThisMachine(dir string, out io.Writer) Machine {
-	return Machine{Dir: dir, Out: out, Env: os.Getenv, PID: os.Getpid(), Processes: PS{}, AtTerminal: isTerminal(os.Stdin) && isTerminal(os.Stdout)}
+	return Machine{Dir: dir, Out: out, Env: os.Getenv, PID: os.Getpid(), Processes: PS{}, AtTerminal: atTerminal(os.Stdin, os.Stdout)}
 }
 
 const usage = `carson start <task>     start a task in its own worktree, from the latest main

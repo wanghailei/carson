@@ -527,7 +527,8 @@ func TestAPersonAdoptsATaskWhoseOwnerStateIsUnknown(t *testing.T) {
 func TestAnAgentDoesNotAdoptATaskWhoseOwnerStateIsUnknown(t *testing.T) {
 	f := newFixture(t)
 	f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
-	out, code := f.adopt(claudeRunning, "fix-login")
+	// At a terminal, as an agent may be: the harness it is recognised by, not the terminal, refuses it.
+	out, code := f.atTerminal(inClaude, f.local, claudeRunning, "adopt", "fix-login")
 	expectCode(t, code, 2)
 	expectLine(t, out, "Not adopted: fix-login belongs to Claude session 154d2d93-app, whose state is unknown (the record names no process); only an agent seen to have ended gives up its task. Leave it to that session; if it is gone, a person settles it by running carson adopt fix-login in a terminal.")
 }

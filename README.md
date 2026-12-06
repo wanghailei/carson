@@ -119,7 +119,7 @@ The real-world damage agents have done while working in shared git repositories.
 | S14 | Landed a task without one of its commits, and said nothing | Carson | Yes for a task landed by rebase |
 | S15 | Stranded the tasks the Claude app made | Carson | Yes |
 
-The tests named below pass: `go test` ran all 262 of Carson's tests, in a Linux VM and a macOS VM, on 2026-12-06.
+The tests named below pass: `go test` ran all 263 of Carson's tests, in a Linux VM and a macOS VM, on 2026-12-06.
 
 ### S1. Worked from an old `main`, overwriting newer work
 
@@ -318,8 +318,8 @@ This is Carson's own damage: it refused a task's owner.
 - **Prevention.**
   - The owner record keeps the app's id for the conversation as its host, and a Claude record made under one session's host id is that session's: the conversation starts again, lands, removes and abandons its task, those already stranded among them. Two sessions that merely name one host, such as a claude run from inside the conversation, stay apart.
   - `carson adopt`, run by a person in a terminal, takes over a task whose owner's state is unknown, keeping the owner it had in the record and touching none of its files. A person is known by the terminal they type in: carson's input and output must both be a terminal. An agent is still refused, a runner carson cannot name among them, and the refusal names the command a person runs.
-- **Tests.** TestLandAConversationsTaskMadeByTheClaudeApp, TestLandRefusesAnotherConversationsTaskMadeByTheClaudeApp, TestSameOwnerKeepsApartTwoSessionsThatNameOneHost, TestStartSaysAnAppMadeTaskIsTheConversationsOwn, TestStartRecordsTheHostOfAClaudeSession, TestStartRefusesANameHeldByAnOwnerWhoseStateIsUnknown, TestAPersonAdoptsATaskWhoseOwnerStateIsUnknown, TestAPersonAdoptsATaskWhoseOwnerStateIsUnknownAndWhoseFolderIsGone, TestAnAgentDoesNotAdoptATaskWhoseOwnerStateIsUnknown, TestAnUnrecognisedRunnerDoesNotAdoptATaskWhoseOwnerStateIsUnknown, TestIsTerminalTellsATerminalFromNullAndAPipe.
-- **Holds.** Yes, for the conversation whose host id the app names. An agent that types into a real terminal, as a person does, is taken for one.
+- **Tests.** TestLandAConversationsTaskMadeByTheClaudeApp, TestLandRefusesAnotherConversationsTaskMadeByTheClaudeApp, TestSameOwnerKeepsApartTwoSessionsThatNameOneHost, TestStartSaysAnAppMadeTaskIsTheConversationsOwn, TestStartRecordsTheHostOfAClaudeSession, TestStartRefusesANameHeldByAnOwnerWhoseStateIsUnknown, TestAPersonAdoptsATaskWhoseOwnerStateIsUnknown, TestAPersonAdoptsATaskWhoseOwnerStateIsUnknownAndWhoseFolderIsGone, TestAnAgentDoesNotAdoptATaskWhoseOwnerStateIsUnknown, TestAnUnrecognisedRunnerDoesNotAdoptATaskWhoseOwnerStateIsUnknown, TestIsTerminalTellsATerminalFromNullAndAPipe, TestAtTerminalNeedsInputAndOutputBothATerminal.
+- **Holds.** Yes, for the conversation whose host id the app names. An agent that runs carson in a real terminal, one it opens itself or one a person types in, is taken for a person.
 
 ### Open
 
