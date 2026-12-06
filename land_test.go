@@ -975,8 +975,7 @@ func TestLandAConversationsTaskMadeByTheClaudeApp(t *testing.T) {
 	f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
 	dir := f.taskFolder("fix-login")
 	f.commit(dir, "login.rb")
-	conversation := environment{"CLAUDE_CODE_SESSION_ID": "ba3da88f-thread", "CLAUDE_PID": "4121", "CLAUDE_CODE_HOST_SESSION_ID": "local_154d2d93-app"}
-	out, code := f.runIn(conversation, dir, claudeRunning, "land", "fix-login")
+	out, code := f.runIn(conversation, dir, inConversation, "land", "fix-login")
 	f.landedSaying(dir, out, code, "Landed fix-login on main")
 }
 
@@ -1010,44 +1009,80 @@ func TestSameOwnerKeepsApartTwoSessionsThatNameOneHost(t *testing.T) {
 	}
 }
 
-// nestedClaude is a machine where carson runs under a claude started inside a conversation's own claude: carson 900, its shell 800, the
-// nested claude 750, its shell 740, and the conversation's claude 730, which the Claude app started.
-type nestedClaude struct{ stranger }
+// processTree is a machine whose process tree the test describes, each process with its parent and its command name; started times
+// are the stranger's. A process not in the tree cannot be observed.
+type processTree struct {
+	stranger
+	parents map[int]process
+}
 
-var nestedTree = map[int]struct {
+type process struct {
 	ppid    int
 	command string
-}{900: {800, "carson"}, 800: {750, "bash"}, 750: {740, "claude"}, 740: {730, "bash"}, 730: {600, "claude"}, 600: {1, "disclaimer"}}
+}
 
-func (nestedClaude) Process(pid int) (int, string, error) {
-	if p, ok := nestedTree[pid]; ok {
-		return p.ppid, p.command, nil
+func (p processTree) Process(pid int) (int, string, error) {
+	if found, ok := p.parents[pid]; ok {
+		return found.ppid, found.command, nil
 	}
 	return 0, "", errNotRunning
 }
 
-// A claude started inside a conversation inherits the conversation's CLAUDE_CODE_HOST_SESSION_ID, and is a session of its own: it does
-// not own the task the app made for the conversation (found 2026-12-06 in the release check of 5.12.0: such a session abandoned it).
+var claudesStarted = stranger{750: "Wed Sep 30 09:30:00 2026", 730: "Wed Sep 30 09:00:00 2026"}
+
+// inConversation is carson run from a conversation's own claude, 730, which the Claude app started under its helper, 600.
+var inConversation = processTree{claudesStarted, map[int]process{900: {800, "carson"}, 800: {730, "bash"}, 730: {600, "claude"}, 600: {1, "disclaimer"}}}
+
+// inNestedClaude is carson run from a claude, 750, started inside the conversation's own claude, 730.
+var inNestedClaude = processTree{claudesStarted, map[int]process{900: {800, "carson"}, 800: {750, "bash"}, 750: {740, "claude"}, 740: {730, "bash"}, 730: {600, "claude"}, 600: {1, "disclaimer"}}}
+
+// unobservedAbove is carson run from a claude, 750, whose parent cannot be observed: whether a claude is above it cannot be told.
+var unobservedAbove = processTree{claudesStarted, map[int]process{900: {800, "carson"}, 800: {750, "bash"}, 750: {740, "claude"}}}
+
+var conversation = environment{"CLAUDE_CODE_SESSION_ID": "ba3da88f-thread", "CLAUDE_CODE_HOST_SESSION_ID": "local_154d2d93-app"}
+
+// A claude started inside a conversation inherits the conversation's variables, and is a session of its own: it does not own the task
+// the app made for the conversation, whatever CLAUDE_PID it inherited (found 2026-12-06 in the release check of 5.12.0: such a session
+// abandoned it; and by the audit of its fix: an inherited CLAUDE_PID naming the conversation's claude passed).
 func TestLandRefusesANestedSessionTheTaskTheAppMadeForItsConversation(t *testing.T) {
-	f := newFixture(t)
-	f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
-	dir := f.taskFolder("fix-login")
-	f.commit(dir, "login.rb")
-	nested := environment{"CLAUDE_CODE_SESSION_ID": "deadbeef-nested", "CLAUDE_CODE_HOST_SESSION_ID": "local_154d2d93-app"}
-	running := nestedClaude{stranger{750: "Wed Sep 30 09:30:00 2026", 730: "Wed Sep 30 09:00:00 2026"}}
-	out, code := f.runIn(nested, dir, running, "land", "fix-login")
-	expectCode(t, code, 2)
-	expectLine(t, out, "Not landed: fix-login belongs to Claude session 154d2d93-app, whose state is unknown (the record names no process). Only its owner lands it; leave it to that session, and if it is gone, a person settles it by running carson adopt fix-login in a terminal.")
+	for _, c := range []struct {
+		name      string
+		claudePID string
+		processes Processes
+	}{
+		{"no CLAUDE_PID", "", inNestedClaude},
+		{"its own CLAUDE_PID", "750", inNestedClaude},
+		{"the conversation's CLAUDE_PID", "730", inNestedClaude},
+		{"a CLAUDE_PID no longer running", "4999", inNestedClaude},
+		{"a process above it that cannot be observed", "750", unobservedAbove},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
+			dir := f.taskFolder("fix-login")
+			f.commit(dir, "login.rb")
+			nested := environment{"CLAUDE_CODE_SESSION_ID": "deadbeef-nested", "CLAUDE_CODE_HOST_SESSION_ID": "local_154d2d93-app", "CLAUDE_PID": c.claudePID}
+			out, code := f.runIn(nested, dir, c.processes, "land", "fix-login")
+			expectCode(t, code, 2)
+			expectLine(t, out, "Not landed: fix-login belongs to Claude session 154d2d93-app, whose state is unknown (the record names no process). Only its owner lands it; leave it to that session, and if it is gone, a person settles it by running carson adopt fix-login in a terminal.")
+		})
+	}
 }
 
-// The conversation's own claude, which the app started, has no claude above it, and keeps its host.
+// The conversation's own claude, which the app started, has no claude above it, and keeps its host, with or without CLAUDE_PID.
 func TestLandAConversationsTaskMadeByTheClaudeAppFromItsOwnProcess(t *testing.T) {
-	f := newFixture(t)
-	f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
-	dir := f.taskFolder("fix-login")
-	f.commit(dir, "login.rb")
-	conversation := environment{"CLAUDE_CODE_SESSION_ID": "ba3da88f-thread", "CLAUDE_PID": "730", "CLAUDE_CODE_HOST_SESSION_ID": "local_154d2d93-app"}
-	running := nestedClaude{stranger{730: "Wed Sep 30 09:00:00 2026"}}
-	out, code := f.runIn(conversation, dir, running, "land", "fix-login")
-	f.landedSaying(dir, out, code, "Landed fix-login on main")
+	for _, claudePID := range []string{"", "730"} {
+		t.Run("CLAUDE_PID "+claudePID, func(t *testing.T) {
+			f := newFixture(t)
+			f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
+			dir := f.taskFolder("fix-login")
+			f.commit(dir, "login.rb")
+			env := environment{"CLAUDE_PID": claudePID}
+			for name, value := range conversation {
+				env[name] = value
+			}
+			out, code := f.runIn(env, dir, inConversation, "land", "fix-login")
+			f.landedSaying(dir, out, code, "Landed fix-login on main")
+		})
+	}
 }

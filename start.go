@@ -577,12 +577,11 @@ func (m Machine) ownerRecord(task string) (Record, string) {
 			}
 		}
 		// The Claude app names its own id for the conversation as local_<id>. Only the conversation's own claude, which the app started,
-		// speaks for it: a claude started inside it inherits the variable and is a session of its own, so a session with a claude above
-		// it, or whose process cannot be found, names no host (found 2026-12-06 in the release check of 5.12.0: a nested session
-		// abandoned the task the app had made for its conversation).
-		host := strings.TrimPrefix(m.Env("CLAUDE_CODE_HOST_SESSION_ID"), "local_")
-		if pid <= 0 || m.ancestorOf(pid, "claude") > 0 {
-			host = ""
+		// speaks for it: a claude started inside it inherits its variables, CLAUDE_PID among them, and is a session of its own (found
+		// 2026-12-06 in the release check of 5.12.0: a nested session abandoned the task the app had made for its conversation).
+		host := ""
+		if m.underOneClaude() {
+			host = strings.TrimPrefix(m.Env("CLAUDE_CODE_HOST_SESSION_ID"), "local_")
 		}
 		found = append(found, candidate{"claude", session, host, pid, m.above(pid)})
 	}
@@ -618,13 +617,29 @@ func (m Machine) ownerRecord(task string) (Record, string) {
 	return record, ""
 }
 
-// ancestor is the nearest process above carson running the command named, or 0 when there is none within reach.
-func (m Machine) ancestor(command string) int {
-	return m.ancestorOf(m.PID, command)
+// underOneClaude is whether exactly one claude runs above carson, every process up to the first seen: a conversation's own claude, which
+// the Claude app started under processes of its own, none named claude. Whatever cannot be seen, it is not.
+func (m Machine) underOneClaude() bool {
+	claudes := 0
+	for pid, step := m.PID, 0; step < 64; step++ {
+		parent, name, err := m.Processes.Process(pid)
+		if err != nil {
+			return false
+		}
+		if pid != m.PID && name == "claude" {
+			claudes++
+		}
+		if parent <= 1 {
+			return claudes == 1
+		}
+		pid = parent
+	}
+	return false
 }
 
-// ancestorOf is the nearest process above pid running the command named, or 0 when there is none within reach.
-func (m Machine) ancestorOf(pid int, command string) int {
+// ancestor is the nearest process above carson running the command named, or 0 when there is none within reach.
+func (m Machine) ancestor(command string) int {
+	pid := m.PID
 	for step := 0; step < 16; step++ {
 		parent, _, err := m.Processes.Process(pid)
 		if err != nil || parent <= 1 {

@@ -1043,8 +1043,7 @@ func TestStatusAndRecoveryCommandsStillWorkOnPiManagedClone(t *testing.T) {
 func TestStartSaysAnAppMadeTaskIsTheConversationsOwn(t *testing.T) {
 	f := newFixture(t)
 	f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
-	conversation := environment{"CLAUDE_CODE_SESSION_ID": "ba3da88f-thread", "CLAUDE_PID": "4121", "CLAUDE_CODE_HOST_SESSION_ID": "local_154d2d93-app"}
-	out, code := f.runIn(conversation, f.local, claudeRunning, "start", "fix-login")
+	out, code := f.runIn(conversation, f.local, inConversation, "start", "fix-login")
 	expectCode(t, code, 2)
 	expectLine(t, out, "Not started: fix-login is already yours, at "+f.taskFolder("fix-login")+"; work there.")
 }
@@ -1052,8 +1051,7 @@ func TestStartSaysAnAppMadeTaskIsTheConversationsOwn(t *testing.T) {
 // carson start records the conversation's host, without the app's local_ prefix, beside its session.
 func TestStartRecordsTheHostOfAClaudeSession(t *testing.T) {
 	f := newFixture(t)
-	conversation := environment{"CLAUDE_CODE_SESSION_ID": "ba3da88f-thread", "CLAUDE_PID": "4121", "CLAUDE_CODE_HOST_SESSION_ID": "local_154d2d93-app"}
-	f.runIn(conversation, f.local, claudeRunning, "start", "fix-login")
+	f.runIn(conversation, f.local, inConversation, "start", "fix-login")
 	record := f.readRecord(f.taskFolder("fix-login"))
 	if record.Session != "ba3da88f-thread" || record.Host != "154d2d93-app" {
 		t.Errorf("the owner record of a conversation's task: %+v", record)
