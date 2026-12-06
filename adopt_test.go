@@ -511,7 +511,7 @@ func TestAPersonAdoptsATaskWhoseOwnerStateIsUnknown(t *testing.T) {
 	f.commit(dir, "login.rb")
 	f.write(dir, "draft.rb", "unsaved\n")
 	head := f.git(dir, "rev-parse", "HEAD")
-	out, code := f.runIn(environment{}, f.local, claudeRunning, "adopt", "fix-login")
+	out, code := f.atTerminal(environment{}, f.local, claudeRunning, "adopt", "fix-login")
 	expectCode(t, code, 0)
 	expectLine(t, out, "Adopted fix-login from Claude session 154d2d93-app, whose state is unknown, as you decided: its worktree at "+dir+" is yours now, as it was left.")
 	record := f.readRecord(dir)
@@ -540,7 +540,21 @@ func TestAPersonAdoptsATaskWhoseOwnerStateIsUnknownAndWhoseFolderIsGone(t *testi
 	dir := f.taskFolder("fix-login")
 	f.commit(dir, "login.rb")
 	os.RemoveAll(dir)
-	out, code := f.runIn(environment{}, f.local, claudeRunning, "adopt", "fix-login")
+	out, code := f.atTerminal(environment{}, f.local, claudeRunning, "adopt", "fix-login")
 	expectCode(t, code, 0)
 	expectLine(t, out, "Adopted fix-login from Claude session 154d2d93-app, whose state is unknown, as you decided. Its worktree folder, "+dir+", is gone: keep its 1 commit with: carson abandon fix-login")
+}
+
+// A runner carson does not recognise, without a terminal a person types in, is not taken for a person: an agent tool carson cannot name
+// runs as "terminal", and its input and output are not a terminal (found 2026-12-06: the fix for app-made tasks let any such tool take
+// over a task whose owner's state is unknown).
+func TestAnUnrecognisedRunnerDoesNotAdoptATaskWhoseOwnerStateIsUnknown(t *testing.T) {
+	f := newFixture(t)
+	f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
+	out, code := f.runIn(environment{}, f.local, claudeRunning, "adopt", "fix-login")
+	expectCode(t, code, 2)
+	expectLine(t, out, "Not adopted: fix-login belongs to Claude session 154d2d93-app, whose state is unknown (the record names no process); only an agent seen to have ended gives up its task. Leave it to that session; if it is gone, a person settles it by running carson adopt fix-login in a terminal.")
+	if record := f.readRecord(f.taskFolder("fix-login")); record.Session != "154d2d93-app" || len(record.Previous) != 0 {
+		t.Errorf("the owner record after a refused adoption: %+v", record)
+	}
 }

@@ -181,12 +181,24 @@ func (f *fixture) run(dir string, processes Processes, args ...string) (string, 
 // runIn runs carson in the environment given.
 func (f *fixture) runIn(env environment, dir string, processes Processes, args ...string) (string, int) {
 	f.t.Helper()
+	return f.runAs(env, dir, processes, false, args...)
+}
+
+// atTerminal runs carson as a person does, at a terminal they type in.
+func (f *fixture) atTerminal(env environment, dir string, processes Processes, args ...string) (string, int) {
+	f.t.Helper()
+	return f.runAs(env, dir, processes, true, args...)
+}
+
+// runAs runs carson in the environment given, at a terminal a person types in or not.
+func (f *fixture) runAs(env environment, dir string, processes Processes, atTerminal bool, args ...string) (string, int) {
+	f.t.Helper()
 	// Every environment has a home, as a real one does: the test's own folder.
 	withHome := environment{"HOME": f.root}
 	for name, value := range env {
 		withHome[name] = value
 	}
 	var out bytes.Buffer
-	code := Main(args, Machine{Dir: dir, Out: &out, Env: withHome.get, PID: 900, Processes: processes})
+	code := Main(args, Machine{Dir: dir, Out: &out, Env: withHome.get, PID: 900, Processes: processes, AtTerminal: atTerminal})
 	return out.String(), code
 }

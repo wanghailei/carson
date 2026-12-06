@@ -90,8 +90,9 @@ func (m Machine) takeOver(repo *repository, t task, on string) ([]string, error)
 		return nil, refuse(refused, "%s belongs to %s, which is live; only an ended agent's task is adopted. Leave it to that session.", name, ownerName(record))
 	case unknown:
 		// Whether the owner has gone cannot be told, so only a person decides: at a terminal, carson adopt is that decision (found
-		// 2026-12-06: tasks the Claude app made for conversations that had gone could be adopted by no one, a person included).
-		if me.Harness != "terminal" {
+		// 2026-12-06: tasks the Claude app made for conversations that had gone could be adopted by no one, a person included). A runner
+		// carson cannot name also records as "terminal", so a person is known only by the terminal they type in.
+		if me.Harness != "terminal" || !m.AtTerminal {
 			return nil, refuse(refused, "%s belongs to %s, whose state is unknown (%s); only an agent seen to have ended gives up its task. Leave it to that session; if it is gone, a person settles it by running carson adopt %s in a terminal.", name, ownerName(record), why, name)
 		}
 	}

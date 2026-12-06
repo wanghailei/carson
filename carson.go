@@ -49,11 +49,14 @@ type Machine struct {
 	Env       func(string) string
 	PID       int
 	Processes Processes
+	// AtTerminal is whether carson runs at a terminal a person types in: its input and its output are both a terminal. An agent's
+	// commands write to a pipe its harness reads, so a runner carson cannot name is taken for a person only here.
+	AtTerminal bool
 }
 
 // ThisMachine is the machine carson runs on, as the command sees it.
 func ThisMachine(dir string, out io.Writer) Machine {
-	return Machine{Dir: dir, Out: out, Env: os.Getenv, PID: os.Getpid(), Processes: PS{}}
+	return Machine{Dir: dir, Out: out, Env: os.Getenv, PID: os.Getpid(), Processes: PS{}, AtTerminal: isTerminal(os.Stdin) && isTerminal(os.Stdout)}
 }
 
 const usage = `carson start <task>     start a task in its own worktree, from the latest main
