@@ -1030,11 +1030,12 @@ func (p processTree) Process(pid int) (int, string, error) {
 
 var claudesStarted = stranger{750: "Wed Sep 30 09:30:00 2026", 730: "Wed Sep 30 09:00:00 2026"}
 
-// inConversation is carson run from a conversation's own claude, 730, which the Claude app started under its helper, 600.
-var inConversation = processTree{claudesStarted, map[int]process{900: {800, "carson"}, 800: {730, "bash"}, 730: {600, "claude"}, 600: {1, "disclaimer"}}}
+// inConversation is carson run from a conversation's own claude, 730, which the Claude app, 500, started under its helper, 600: the app is
+// named Claude, and is not counted as a claude.
+var inConversation = processTree{claudesStarted, map[int]process{900: {800, "carson"}, 800: {730, "bash"}, 730: {600, "claude"}, 600: {500, "disclaimer"}, 500: {1, "Claude"}}}
 
 // inNestedClaude is carson run from a claude, 750, started inside the conversation's own claude, 730.
-var inNestedClaude = processTree{claudesStarted, map[int]process{900: {800, "carson"}, 800: {750, "bash"}, 750: {740, "claude"}, 740: {730, "bash"}, 730: {600, "claude"}, 600: {1, "disclaimer"}}}
+var inNestedClaude = processTree{claudesStarted, map[int]process{900: {800, "carson"}, 800: {750, "bash"}, 750: {740, "claude"}, 740: {730, "bash"}, 730: {600, "claude"}, 600: {500, "disclaimer"}, 500: {1, "Claude"}}}
 
 // unobservedAbove is carson run from a claude, 750, whose parent cannot be observed: whether a claude is above it cannot be told.
 var unobservedAbove = processTree{claudesStarted, map[int]process{900: {800, "carson"}, 800: {750, "bash"}, 750: {740, "claude"}}}
