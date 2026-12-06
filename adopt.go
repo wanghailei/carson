@@ -11,7 +11,7 @@ import (
 
 // adopt makes a task the running session's own: the task of an agent seen to have ended, in its own worktree; or work
 // declared abandoned, or a branch left without a worktree, in a new worktree. The adoption is recorded, and nothing is discarded. An
-// owner that is live, or whose state is unknown, keeps its task.
+// owner that is live keeps its task; one whose state is unknown keeps it from every agent, and gives it up only to a person at a terminal.
 func adopt(m Machine, args []string) int {
 	name, err := oneTask(args, "carson adopt")
 	var said []string
@@ -84,11 +84,16 @@ func (m Machine) takeOver(repo *repository, t task, on string) ([]string, error)
 	if err := observableOwner(me, unobserved, "carson adopt "+name); err != nil {
 		return nil, err
 	}
-	switch state, why := m.livenessOf(record); state {
+	state, why := m.livenessOf(record)
+	switch state {
 	case live:
 		return nil, refuse(refused, "%s belongs to %s, which is live; only an ended agent's task is adopted. Leave it to that session.", name, ownerName(record))
 	case unknown:
-		return nil, refuse(refused, "%s belongs to %s, whose state is unknown (%s); only an agent seen to have ended gives up its task. Leave it to that session; if it is gone, a person must settle it.", name, ownerName(record), why)
+		// Whether the owner has gone cannot be told, so only a person decides: at a terminal, carson adopt is that decision (found
+		// 2026-12-06: tasks the Claude app made for conversations that had gone could be adopted by no one, a person included).
+		if me.Harness != "terminal" {
+			return nil, refuse(refused, "%s belongs to %s, whose state is unknown (%s); only an agent seen to have ended gives up its task. Leave it to that session; if it is gone, a person settles it by running carson adopt %s in a terminal.", name, ownerName(record), why, name)
+		}
 	}
 	// Relinked before the record is replaced, so a worktree that cannot be relinked is not adopted: the task is left as it was.
 	relinked, err := repo.relink(t)
@@ -109,7 +114,11 @@ func (m Machine) takeOver(repo *repository, t task, on string) ([]string, error)
 	if _, err := os.Stat(t.path); errors.Is(err, fs.ErrNotExist) {
 		return repo.adoptedWithoutFolder(t, record), nil
 	}
-	said := []string{fmt.Sprintf("Adopted %s from %s, which has ended: its worktree at %s is yours now, as it was left.", name, ownerName(record), t.path)}
+	how := "which has ended"
+	if state == unknown {
+		how = "whose state is unknown, as you decided"
+	}
+	said := []string{fmt.Sprintf("Adopted %s from %s, %s: its worktree at %s is yours now, as it was left.", name, ownerName(record), how, t.path)}
 	said = append(said, relinked...)
 	if on != "" {
 		said = append(said, fmt.Sprintf("It is on %s, not its branch; switch it back there with git switch %s.", on, name))

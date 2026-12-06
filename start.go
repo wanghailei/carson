@@ -563,8 +563,8 @@ func (m Machine) ownerRecord(task string) (Record, string) {
 		return record, ""
 	}
 	type candidate struct {
-		harness, session string
-		pid, depth       int
+		harness, session, host string
+		pid, depth             int
 	}
 	var found []candidate
 	if session := m.Env("CLAUDE_CODE_SESSION_ID"); session != "" {
@@ -574,15 +574,17 @@ func (m Machine) ownerRecord(task string) (Record, string) {
 				pid = ancestor
 			}
 		}
-		found = append(found, candidate{"claude", session, pid, m.above(pid)})
+		// The Claude app names its own id for the conversation as local_<id>.
+		host := strings.TrimPrefix(m.Env("CLAUDE_CODE_HOST_SESSION_ID"), "local_")
+		found = append(found, candidate{"claude", session, host, pid, m.above(pid)})
 	}
 	if session := m.Env("PI_SESSION_ID"); session != "" {
 		pid := m.ancestor("pi")
-		found = append(found, candidate{"pi", session, pid, m.above(pid)})
+		found = append(found, candidate{"pi", session, "", pid, m.above(pid)})
 	}
 	if session := m.Env("CODEX_THREAD_ID"); session != "" {
 		pid := m.ancestor("codex")
-		found = append(found, candidate{"codex", session, pid, m.above(pid)})
+		found = append(found, candidate{"codex", session, "", pid, m.above(pid)})
 	}
 	if len(found) > 0 {
 		// A harness started inside another inherits the outer one's variables: the harness nearest above carson is the one running it.
@@ -592,7 +594,7 @@ func (m Machine) ownerRecord(task string) (Record, string) {
 				best = c
 			}
 		}
-		record.Harness, record.Session, record.PID = best.harness, best.session, best.pid
+		record.Harness, record.Session, record.Host, record.PID = best.harness, best.session, best.host, best.pid
 	} else {
 		record.Harness = "terminal"
 		record.PID, _, _ = m.Processes.Process(m.PID)

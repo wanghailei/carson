@@ -16,9 +16,12 @@ import (
 // administrative folder for the worktree, so it goes when the worktree goes and never shows in anyone's files. The landing lock is a
 // record too, naming the carson that holds it.
 type Record struct {
-	Task     string    `json:"task"`
-	Harness  string    `json:"harness"`
-	Session  string    `json:"session"`
+	Task    string `json:"task"`
+	Harness string `json:"harness"`
+	Session string `json:"session"`
+	// Host is the Claude app's own id for the conversation the session belongs to, when the app runs it: the app makes a task's worktree
+	// under that id, before the conversation's session exists, and the conversation then runs under an id of its own.
+	Host     string    `json:"host,omitempty"`
 	PID      int       `json:"pid"`
 	Started  string    `json:"process_started"`
 	Created  time.Time `json:"created"`

@@ -500,3 +500,34 @@ func TestALandedTaskThatIsYoursIsToBeRemoved(t *testing.T) {
 		}
 	}
 }
+
+// A person settles a task whose owner's state cannot be told: run from a terminal, carson adopt takes it over, keeps the owner it had in
+// the record, and touches none of its files (found 2026-12-06: tasks made by the Claude app for conversations that had gone could not be
+// adopted by anyone, a person included).
+func TestAPersonAdoptsATaskWhoseOwnerStateIsUnknown(t *testing.T) {
+	f := newFixture(t)
+	f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
+	dir := f.taskFolder("fix-login")
+	f.commit(dir, "login.rb")
+	f.write(dir, "draft.rb", "unsaved\n")
+	head := f.git(dir, "rev-parse", "HEAD")
+	out, code := f.runIn(environment{}, f.local, claudeRunning, "adopt", "fix-login")
+	expectCode(t, code, 0)
+	expectLine(t, out, "Adopted fix-login from Claude session 154d2d93-app, whose state is unknown, as you decided: its worktree at "+dir+" is yours now, as it was left.")
+	record := f.readRecord(dir)
+	if record.Harness != "terminal" || len(record.Previous) != 1 || record.Previous[0].Session != "154d2d93-app" {
+		t.Errorf("the owner record after a person's adoption: %+v", record)
+	}
+	if f.git(dir, "rev-parse", "HEAD") != head || f.git(dir, "status", "--porcelain") != "?? draft.rb" {
+		t.Errorf("a person's adoption changed the task's files")
+	}
+}
+
+// An agent never takes a task whose owner's state is unknown: that is a person's to settle.
+func TestAnAgentDoesNotAdoptATaskWhoseOwnerStateIsUnknown(t *testing.T) {
+	f := newFixture(t)
+	f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
+	out, code := f.adopt(claudeRunning, "fix-login")
+	expectCode(t, code, 2)
+	expectLine(t, out, "Not adopted: fix-login belongs to Claude session 154d2d93-app, whose state is unknown (the record names no process); only an agent seen to have ended gives up its task. Leave it to that session; if it is gone, a person settles it by running carson adopt fix-login in a terminal.")
+}

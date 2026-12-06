@@ -87,7 +87,24 @@ func sameOwner(a, b Record) bool {
 	if a.Harness == "terminal" {
 		return a.PID > 0 && a.Started != "" && a.PID == b.PID && a.Started == b.Started
 	}
-	return a.Session != "" && a.Session == b.Session
+	return a.Session != "" && a.Session == b.Session || sharesConversation(a, b)
+}
+
+// sharesConversation is whether two Claude records belong to one conversation of the Claude app: its WorktreeCreate hook starts a task
+// under the app's id for the conversation, which the conversation's own session then names as its host (found 2026-12-06: every task
+// the app made refused its own conversation's landing, as belonging to a session whose state is unknown).
+func sharesConversation(a, b Record) bool {
+	if a.Harness != "claude" {
+		return false
+	}
+	for _, x := range []string{a.Session, a.Host} {
+		for _, y := range []string{b.Session, b.Host} {
+			if x != "" && x == y && (x == a.Host || x == b.Host) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // landing is one landing under way: what carson has done to the task so far, so every refusal says the state the task is left in.

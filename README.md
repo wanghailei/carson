@@ -23,7 +23,7 @@ carson land xyz     brought up to the latest main, fast-forwarded onto it, pushe
 carson remove xyz   worktree and branch removed; ignored files kept
 
 carson abandon xyz  instead of landing: the work kept on abandoned/xyz
-carson adopt xyz    take up abandoned work, or the task of an agent that has ended
+carson adopt xyz    take up abandoned work, or the task of an agent that has ended; from a terminal, a person takes over one whose owner's state is unknown
 carson status       main, the main working tree, every task and whose it is
 ```
 
@@ -31,7 +31,7 @@ carson status       main, the main working tree, every task and whose it is
 
 - **`main` only moves forward.** A task reaches it only by landing: brought up to the latest `main`, fast-forwarded and pushed.
 - **One task, one worktree.** The main working tree holds `main` and nothing else.
-- **Only a task's owner lands, removes or abandons it.** Ownership is recorded when a task starts, and whether its owner is still running is always shown. Carson recognises Claude Code, Pi and Codex sessions automatically; any other harness or runner can declare a unique session ID with `CARSON_SESSION` (keep the same value across one logical session's commands, and replace or clear it for independent nested sessions). An ended agent's task is adopted openly, never taken by guess.
+- **Only a task's owner lands, removes or abandons it.** Ownership is recorded when a task starts, and whether its owner is still running is always shown. Carson recognises Claude Code, Pi and Codex sessions automatically; any other harness or runner can declare a unique session ID with `CARSON_SESSION` (keep the same value across one logical session's commands, and replace or clear it for independent nested sessions). A task the Claude app makes for a conversation belongs to that conversation, under the app's id for it. An ended agent's task is adopted openly, never taken by guess; a task whose owner's state cannot be told is a person's to take over.
 - **Nothing is destroyed.** Every check comes before any change; ignored files and abandoned work are kept.
 - **Carson runs only when called,** and keeps no repository state beyond one owner record per worktree.
 - **Every message says what happened and what to do next,** and "unknown" when Carson cannot tell. Each line Carson writes starts with ⧓, so its words stand out in an agent's conversation.
@@ -62,7 +62,7 @@ $ cd ~/code/notes && carson remove xyz
 | `carson land <task>` | Lands a finished task on `main` and pushes `main` to GitHub. Runs from anywhere in the repository. |
 | `carson remove <task>` | Removes a landed task's worktree and branch. Runs from outside the worktree. |
 | `carson abandon <task>` | Keeps an unfinished task's work, uncommitted files committed, on `abandoned/<task>`, and removes its worktree. |
-| `carson adopt <task>` | Makes a task yours: abandoned work, a branch left without a worktree, or the task of an agent that has ended. After the repository's folder has moved, it links the task's worktree back to the repository, whether or not the task was yours already. |
+| `carson adopt <task>` | Makes a task yours: abandoned work, a branch left without a worktree, or the task of an agent that has ended; run by a person in a terminal, also a task whose owner's state is unknown, its files untouched. After the repository's folder has moved, it links the task's worktree back to the repository, whether or not the task was yours already. |
 | `carson --version` | Says which version this is. |
 
 Exit codes: 0 done, as reported; 1 could not finish, and the message says what state things are left in; 2 refused.
@@ -117,6 +117,7 @@ The real-world damage agents have done while working in shared git repositories.
 | S12 | Left finished work on a branch that never landed | Carson | Partly: a branch without a worktree is not shown |
 | S13 | Moved a repository's folder, stranding its tasks | Carson | Yes |
 | S14 | Landed a task without one of its commits, and said nothing | Carson | Yes for a task landed by rebase |
+| S15 | Stranded the tasks the Claude app made | Carson | Yes |
 
 The tests named below pass: `bin/check` ran all 241 of Carson's tests on 2026-11-25.
 
@@ -307,6 +308,18 @@ This is a situation, not damage: a person moves or renames a repository's folder
 - **Holds.** Yes for a task landed by rebase, with two gaps, both where a merge joins the task to another history.
   - A task carrying a merge is brought up to `main` by merging, which keeps every commit: a commit there whose changes `main` already holds lands, changing nothing, and is not named.
   - When local `main` and GitHub's have diverged, the task is rebased onto local `main` and then joined to GitHub's by a merge: a commit whose changes only GitHub's `main` held lands, changing nothing in the end, and is not named.
+
+### S15. Stranded the tasks the Claude app made
+
+This is Carson's own damage: it refused a task's owner.
+
+- **What happened.** 2026-12-06: every task the Claude app made for a conversation was refused to that conversation. `carson land` and `carson adopt` answered that the task belonged to a session "whose state is unknown (the record names no process)", and `carson adopt` refused a person at a terminal too. Finished work waited on many tasks, and the person had to edit owner records by hand.
+- **Root cause.** The app makes a conversation's worktree through its WorktreeCreate hook before the conversation's own session exists. `carson start` recorded the app's id for the conversation, with no process. The conversation then ran under an id of its own, naming the app's id in `CLAUDE_CODE_HOST_SESSION_ID` as `local_<id>`, and Carson compared only the session ids. With no process in the record, whether the owner had ended could never be told, so no one could take the task over.
+- **Prevention.**
+  - The owner record keeps the app's id for the conversation as its host, and a Claude session whose session or host id is the other's host is the same owner: the conversation lands, removes and abandons its task, those already stranded among them.
+  - `carson adopt`, run by a person in a terminal, takes over a task whose owner's state is unknown, keeping the owner it had in the record and touching none of its files. An agent is still refused, and the refusal names the command a person runs.
+- **Tests.** TestLandAConversationsTaskMadeByTheClaudeApp, TestLandRefusesAnotherConversationsTaskMadeByTheClaudeApp, TestAPersonAdoptsATaskWhoseOwnerStateIsUnknown, TestAnAgentDoesNotAdoptATaskWhoseOwnerStateIsUnknown.
+- **Holds.** Yes, for the conversation whose host id the app names. A harness Carson does not recognise runs as a terminal, so it can take over a task whose owner's state is unknown as a person can.
 
 ### Open
 

@@ -965,3 +965,29 @@ func TestSameOwnerRefusesTwoUnobservedTerminalRecords(t *testing.T) {
 		t.Error("two unobserved terminal records matched as the same owner")
 	}
 }
+
+// The Claude app makes a task's worktree before the conversation's own session exists: its WorktreeCreate hook runs carson start under
+// the app's id for the conversation, with no process, and the conversation then runs under an id of its own, naming the app's id in
+// CLAUDE_CODE_HOST_SESSION_ID as local_<id>. The conversation owns the task (found 2026-12-06: every such task refused its own thread's
+// landing and adoption, as belonging to a session whose state is unknown).
+func TestLandAConversationsTaskMadeByTheClaudeApp(t *testing.T) {
+	f := newFixture(t)
+	f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
+	dir := f.taskFolder("fix-login")
+	f.commit(dir, "login.rb")
+	conversation := environment{"CLAUDE_CODE_SESSION_ID": "ba3da88f-thread", "CLAUDE_PID": "4121", "CLAUDE_CODE_HOST_SESSION_ID": "local_154d2d93-app"}
+	out, code := f.runIn(conversation, dir, claudeRunning, "land", "fix-login")
+	f.landedSaying(dir, out, code, "Landed fix-login on main")
+}
+
+// Another conversation of the app's names another id, and is not the owner.
+func TestLandRefusesAnotherConversationsTaskMadeByTheClaudeApp(t *testing.T) {
+	f := newFixture(t)
+	f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
+	dir := f.taskFolder("fix-login")
+	f.commit(dir, "login.rb")
+	other := environment{"CLAUDE_CODE_SESSION_ID": "c0ffee00-thread", "CLAUDE_PID": "4121", "CLAUDE_CODE_HOST_SESSION_ID": "local_77aa0000-app"}
+	out, code := f.runIn(other, dir, claudeRunning, "land", "fix-login")
+	expectCode(t, code, 2)
+	expectLine(t, out, "Not landed: fix-login belongs to Claude session 154d2d93-app, whose state is unknown (the record names no process). Only its owner lands it; leave it to that session, and if it is gone, a person settles it by running carson adopt fix-login in a terminal.")
+}

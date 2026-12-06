@@ -226,7 +226,7 @@ func (m Machine) ownRecord(t task, verb string) (Record, error) {
 	case ended:
 		return Record{}, refuse(refused, "%s belongs to %s, which has ended. Adopt it first: carson adopt %s", t.branch, ownerName(record), t.branch)
 	default:
-		return Record{}, refuse(refused, "%s belongs to %s, whose state is unknown (%s). Only its owner %s; leave it to that session, and if it is gone, a person must settle it.", t.branch, ownerName(record), why, verb)
+		return Record{}, refuse(refused, "%s belongs to %s, whose state is unknown (%s). Only its owner %s; leave it to that session, and if it is gone, a person settles it by running carson adopt %s in a terminal.", t.branch, ownerName(record), why, verb, t.branch)
 	}
 }
 
