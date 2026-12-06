@@ -1009,3 +1009,45 @@ func TestSameOwnerKeepsApartTwoSessionsThatNameOneHost(t *testing.T) {
 		t.Error("two sessions without a host matched as the same owner")
 	}
 }
+
+// nestedClaude is a machine where carson runs under a claude started inside a conversation's own claude: carson 900, its shell 800, the
+// nested claude 750, its shell 740, and the conversation's claude 730, which the Claude app started.
+type nestedClaude struct{ stranger }
+
+var nestedTree = map[int]struct {
+	ppid    int
+	command string
+}{900: {800, "carson"}, 800: {750, "bash"}, 750: {740, "claude"}, 740: {730, "bash"}, 730: {600, "claude"}, 600: {1, "disclaimer"}}
+
+func (nestedClaude) Process(pid int) (int, string, error) {
+	if p, ok := nestedTree[pid]; ok {
+		return p.ppid, p.command, nil
+	}
+	return 0, "", errNotRunning
+}
+
+// A claude started inside a conversation inherits the conversation's CLAUDE_CODE_HOST_SESSION_ID, and is a session of its own: it does
+// not own the task the app made for the conversation (found 2026-12-06 in the release check of 5.12.0: such a session abandoned it).
+func TestLandRefusesANestedSessionTheTaskTheAppMadeForItsConversation(t *testing.T) {
+	f := newFixture(t)
+	f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
+	dir := f.taskFolder("fix-login")
+	f.commit(dir, "login.rb")
+	nested := environment{"CLAUDE_CODE_SESSION_ID": "deadbeef-nested", "CLAUDE_CODE_HOST_SESSION_ID": "local_154d2d93-app"}
+	running := nestedClaude{stranger{750: "Wed Sep 30 09:30:00 2026", 730: "Wed Sep 30 09:00:00 2026"}}
+	out, code := f.runIn(nested, dir, running, "land", "fix-login")
+	expectCode(t, code, 2)
+	expectLine(t, out, "Not landed: fix-login belongs to Claude session 154d2d93-app, whose state is unknown (the record names no process). Only its owner lands it; leave it to that session, and if it is gone, a person settles it by running carson adopt fix-login in a terminal.")
+}
+
+// The conversation's own claude, which the app started, has no claude above it, and keeps its host.
+func TestLandAConversationsTaskMadeByTheClaudeAppFromItsOwnProcess(t *testing.T) {
+	f := newFixture(t)
+	f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
+	dir := f.taskFolder("fix-login")
+	f.commit(dir, "login.rb")
+	conversation := environment{"CLAUDE_CODE_SESSION_ID": "ba3da88f-thread", "CLAUDE_PID": "730", "CLAUDE_CODE_HOST_SESSION_ID": "local_154d2d93-app"}
+	running := nestedClaude{stranger{730: "Wed Sep 30 09:00:00 2026"}}
+	out, code := f.runIn(conversation, dir, running, "land", "fix-login")
+	f.landedSaying(dir, out, code, "Landed fix-login on main")
+}

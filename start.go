@@ -576,8 +576,14 @@ func (m Machine) ownerRecord(task string) (Record, string) {
 				pid = ancestor
 			}
 		}
-		// The Claude app names its own id for the conversation as local_<id>.
+		// The Claude app names its own id for the conversation as local_<id>. Only the conversation's own claude, which the app started,
+		// speaks for it: a claude started inside it inherits the variable and is a session of its own, so a session with a claude above
+		// it, or whose process cannot be found, names no host (found 2026-12-06 in the release check of 5.12.0: a nested session
+		// abandoned the task the app had made for its conversation).
 		host := strings.TrimPrefix(m.Env("CLAUDE_CODE_HOST_SESSION_ID"), "local_")
+		if pid <= 0 || m.ancestorOf(pid, "claude") > 0 {
+			host = ""
+		}
 		found = append(found, candidate{"claude", session, host, pid, m.above(pid)})
 	}
 	if session := m.Env("PI_SESSION_ID"); session != "" {
@@ -614,7 +620,11 @@ func (m Machine) ownerRecord(task string) (Record, string) {
 
 // ancestor is the nearest process above carson running the command named, or 0 when there is none within reach.
 func (m Machine) ancestor(command string) int {
-	pid := m.PID
+	return m.ancestorOf(m.PID, command)
+}
+
+// ancestorOf is the nearest process above pid running the command named, or 0 when there is none within reach.
+func (m Machine) ancestorOf(pid int, command string) int {
 	for step := 0; step < 16; step++ {
 		parent, _, err := m.Processes.Process(pid)
 		if err != nil || parent <= 1 {
