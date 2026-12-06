@@ -991,3 +991,21 @@ func TestLandRefusesAnotherConversationsTaskMadeByTheClaudeApp(t *testing.T) {
 	expectCode(t, code, 2)
 	expectLine(t, out, "Not landed: fix-login belongs to Claude session 154d2d93-app, whose state is unknown (the record names no process). Only its owner lands it; leave it to that session, and if it is gone, a person settles it by running carson adopt fix-login in a terminal.")
 }
+
+// From the audit of the fix for app-made tasks: two conversations that both name one host are not one owner. A claude run from inside a
+// conversation inherits its CLAUDE_CODE_HOST_SESSION_ID, and is a session of its own; only the record the app made under the host's id
+// itself belongs to the conversation.
+func TestSameOwnerKeepsApartTwoSessionsThatNameOneHost(t *testing.T) {
+	conversation := Record{Task: "fix-login", Harness: "claude", Session: "ba3da88f-thread", Host: "154d2d93-app"}
+	nested := Record{Task: "fix-login", Harness: "claude", Session: "c0ffee00-nested", Host: "154d2d93-app"}
+	if sameOwner(conversation, nested) || sameOwner(nested, conversation) {
+		t.Error("two sessions that name one host matched as the same owner")
+	}
+	app := Record{Task: "fix-login", Harness: "claude", Session: "154d2d93-app"}
+	if !sameOwner(app, conversation) || !sameOwner(conversation, app) {
+		t.Error("the app's record and its conversation did not match as the same owner")
+	}
+	if sameOwner(Record{Harness: "claude", Session: "aa00", Host: ""}, Record{Harness: "claude", Session: "bb00", Host: ""}) {
+		t.Error("two sessions without a host matched as the same owner")
+	}
+}

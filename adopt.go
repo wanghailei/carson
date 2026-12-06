@@ -111,12 +111,12 @@ func (m Machine) takeOver(repo *repository, t task, on string) ([]string, error)
 	if err != nil {
 		return relinked, refuse(failed, "the owner record of %s could not be replaced (%v); it is left as it was. Run carson adopt %s again once that is cleared.", name, err, name)
 	}
-	if _, err := os.Stat(t.path); errors.Is(err, fs.ErrNotExist) {
-		return repo.adoptedWithoutFolder(t, record), nil
-	}
 	how := "which has ended"
 	if state == unknown {
 		how = "whose state is unknown, as you decided"
+	}
+	if _, err := os.Stat(t.path); errors.Is(err, fs.ErrNotExist) {
+		return repo.adoptedWithoutFolder(t, record, how), nil
 	}
 	said := []string{fmt.Sprintf("Adopted %s from %s, %s: its worktree at %s is yours now, as it was left.", name, ownerName(record), how, t.path)}
 	said = append(said, relinked...)
@@ -313,9 +313,9 @@ func worktreeAbove(dir string) string {
 }
 
 // adoptedWithoutFolder says what an adopted task whose worktree folder is gone holds, and the one way on: to keep its commits as
-// abandoned work, or, when main holds them all, to remove it.
-func (r *repository) adoptedWithoutFolder(t task, previous Record) []string {
-	said := fmt.Sprintf("Adopted %s from %s, which has ended. Its worktree folder, %s, is gone", t.branch, ownerName(previous), t.path)
+// abandoned work, or, when main holds them all, to remove it. how says what became of the owner it was taken from.
+func (r *repository) adoptedWithoutFolder(t task, previous Record, how string) []string {
+	said := fmt.Sprintf("Adopted %s from %s, %s. Its worktree folder, %s, is gone", t.branch, ownerName(previous), how, t.path)
 	ahead, err := r.notOnMain(t.branch)
 	switch {
 	case err != nil:

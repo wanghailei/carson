@@ -119,7 +119,7 @@ The real-world damage agents have done while working in shared git repositories.
 | S14 | Landed a task without one of its commits, and said nothing | Carson | Yes for a task landed by rebase |
 | S15 | Stranded the tasks the Claude app made | Carson | Yes |
 
-The tests named below pass: `bin/check` ran all 241 of Carson's tests on 2026-11-25.
+The tests named below pass: `go test` ran all 260 of Carson's tests, in a Linux VM, on 2026-12-06.
 
 ### S1. Worked from an old `main`, overwriting newer work
 
@@ -316,9 +316,9 @@ This is Carson's own damage: it refused a task's owner.
 - **What happened.** 2026-12-06: every task the Claude app made for a conversation was refused to that conversation. `carson land` and `carson adopt` answered that the task belonged to a session "whose state is unknown (the record names no process)", and `carson adopt` refused a person at a terminal too. Finished work waited on many tasks, and the person had to edit owner records by hand.
 - **Root cause.** The app makes a conversation's worktree through its WorktreeCreate hook before the conversation's own session exists. `carson start` recorded the app's id for the conversation, with no process. The conversation then ran under an id of its own, naming the app's id in `CLAUDE_CODE_HOST_SESSION_ID` as `local_<id>`, and Carson compared only the session ids. With no process in the record, whether the owner had ended could never be told, so no one could take the task over.
 - **Prevention.**
-  - The owner record keeps the app's id for the conversation as its host, and a Claude session whose session or host id is the other's host is the same owner: the conversation lands, removes and abandons its task, those already stranded among them.
+  - The owner record keeps the app's id for the conversation as its host, and a Claude record made under one session's host id is that session's: the conversation starts again, lands, removes and abandons its task, those already stranded among them. Two sessions that merely name one host, such as a claude run from inside the conversation, stay apart.
   - `carson adopt`, run by a person in a terminal, takes over a task whose owner's state is unknown, keeping the owner it had in the record and touching none of its files. An agent is still refused, and the refusal names the command a person runs.
-- **Tests.** TestLandAConversationsTaskMadeByTheClaudeApp, TestLandRefusesAnotherConversationsTaskMadeByTheClaudeApp, TestAPersonAdoptsATaskWhoseOwnerStateIsUnknown, TestAnAgentDoesNotAdoptATaskWhoseOwnerStateIsUnknown.
+- **Tests.** TestLandAConversationsTaskMadeByTheClaudeApp, TestLandRefusesAnotherConversationsTaskMadeByTheClaudeApp, TestSameOwnerKeepsApartTwoSessionsThatNameOneHost, TestStartSaysAnAppMadeTaskIsTheConversationsOwn, TestStartRecordsTheHostOfAClaudeSession, TestStartRefusesANameHeldByAnOwnerWhoseStateIsUnknown, TestAPersonAdoptsATaskWhoseOwnerStateIsUnknown, TestAPersonAdoptsATaskWhoseOwnerStateIsUnknownAndWhoseFolderIsGone, TestAnAgentDoesNotAdoptATaskWhoseOwnerStateIsUnknown.
 - **Holds.** Yes, for the conversation whose host id the app names. A harness Carson does not recognise runs as a terminal, so it can take over a task whose owner's state is unknown as a person can.
 
 ### Open

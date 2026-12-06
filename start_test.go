@@ -1037,3 +1037,34 @@ func TestStatusAndRecoveryCommandsStillWorkOnPiManagedClone(t *testing.T) {
 	out, code = f.runIn(inClaude, clone, claudeRunning, "abandon", "leave-work")
 	expectCode(t, code, 0)
 }
+
+// The conversation a task was made for by the Claude app is told the task is already its own, not that its owner is unknown (found by
+// the audit of the fix for app-made tasks, 2026-12-06).
+func TestStartSaysAnAppMadeTaskIsTheConversationsOwn(t *testing.T) {
+	f := newFixture(t)
+	f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
+	conversation := environment{"CLAUDE_CODE_SESSION_ID": "ba3da88f-thread", "CLAUDE_PID": "4121", "CLAUDE_CODE_HOST_SESSION_ID": "local_154d2d93-app"}
+	out, code := f.runIn(conversation, f.local, claudeRunning, "start", "fix-login")
+	expectCode(t, code, 2)
+	expectLine(t, out, "Not started: fix-login is already yours, at "+f.taskFolder("fix-login")+"; work there.")
+}
+
+// carson start records the conversation's host, without the app's local_ prefix, beside its session.
+func TestStartRecordsTheHostOfAClaudeSession(t *testing.T) {
+	f := newFixture(t)
+	conversation := environment{"CLAUDE_CODE_SESSION_ID": "ba3da88f-thread", "CLAUDE_PID": "4121", "CLAUDE_CODE_HOST_SESSION_ID": "local_154d2d93-app"}
+	f.runIn(conversation, f.local, claudeRunning, "start", "fix-login")
+	record := f.readRecord(f.taskFolder("fix-login"))
+	if record.Session != "ba3da88f-thread" || record.Host != "154d2d93-app" {
+		t.Errorf("the owner record of a conversation's task: %+v", record)
+	}
+}
+
+// A task whose owner's state is unknown is held from others with the way a person settles it.
+func TestStartRefusesANameHeldByAnOwnerWhoseStateIsUnknown(t *testing.T) {
+	f := newFixture(t)
+	f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
+	out, code := f.runIn(inClaude, f.local, claudeRunning, "start", "fix-login")
+	expectCode(t, code, 2)
+	expectLine(t, out, "Not started: fix-login is held by Claude session 154d2d93-app, whose state is unknown (the record names no process). Choose another name; if that session is gone, a person settles it by running carson adopt fix-login in a terminal.")
+}

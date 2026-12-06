@@ -531,3 +531,16 @@ func TestAnAgentDoesNotAdoptATaskWhoseOwnerStateIsUnknown(t *testing.T) {
 	expectCode(t, code, 2)
 	expectLine(t, out, "Not adopted: fix-login belongs to Claude session 154d2d93-app, whose state is unknown (the record names no process); only an agent seen to have ended gives up its task. Leave it to that session; if it is gone, a person settles it by running carson adopt fix-login in a terminal.")
 }
+
+// A person who adopts a task whose owner's state is unknown, and whose folder is gone, is not told the owner has ended (found by the
+// audit of the fix for app-made tasks, 2026-12-06).
+func TestAPersonAdoptsATaskWhoseOwnerStateIsUnknownAndWhoseFolderIsGone(t *testing.T) {
+	f := newFixture(t)
+	f.runIn(environment{"CLAUDE_CODE_SESSION_ID": "154d2d93-app"}, f.local, stranger{}, "start", "fix-login")
+	dir := f.taskFolder("fix-login")
+	f.commit(dir, "login.rb")
+	os.RemoveAll(dir)
+	out, code := f.runIn(environment{}, f.local, claudeRunning, "adopt", "fix-login")
+	expectCode(t, code, 0)
+	expectLine(t, out, "Adopted fix-login from Claude session 154d2d93-app, whose state is unknown, as you decided. Its worktree folder, "+dir+", is gone: keep its 1 commit with: carson abandon fix-login")
+}

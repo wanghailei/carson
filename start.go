@@ -299,20 +299,22 @@ func (r *repository) heldBy(m Machine, name string, t task, held string) error {
 	if t.admin == "" || err != nil || !found {
 		return refuse(refused, "%s %s a worktree made outside carson, at %s, whose owner cannot be told. Choose another name.", name, held, t.path)
 	}
+	// Asked before liveness, as land and adopt ask it: a task the Claude app made names no process, so its state is unknown, and it is
+	// still its own conversation's (found by the audit of the fix for app-made tasks, 2026-12-06).
+	if me, _ := m.ownerRecord(name); sameOwner(record, me) {
+		return r.yours(name, t.path, record)
+	}
 	state, why := m.livenessOf(record)
 	switch state {
 	case live:
 		if held == "is held by" {
 			held = "is taken by"
 		}
-		if me, _ := m.ownerRecord(name); sameOwner(record, me) {
-			return r.yours(name, t.path, record)
-		}
 		return refuse(refused, "%s %s %s, which is live; its worktree is at %s. Choose another name.", name, held, ownerName(record), t.path)
 	case ended:
 		return refuse(refused, "%s %s %s, which has ended. Adopt it with: carson adopt %s", name, held, ownerName(record), name)
 	default:
-		return refuse(refused, "%s %s %s, whose state is unknown (%s). Choose another name; if that session is gone, a person must settle it.", name, held, ownerName(record), why)
+		return refuse(refused, "%s %s %s, whose state is unknown (%s). Choose another name; if that session is gone, a person settles it by running carson adopt %s in a terminal.", name, held, ownerName(record), why, name)
 	}
 }
 
