@@ -62,7 +62,7 @@ $ cd ~/code/notes && carson remove xyz
 | `carson land <task>` | Lands a finished task on `main` and pushes `main` to GitHub. Runs from anywhere in the repository. |
 | `carson remove <task>` | Removes a landed task's worktree and branch. Runs from outside the worktree. |
 | `carson abandon <task>` | Keeps an unfinished task's work, uncommitted files committed, on `abandoned/<task>`, and removes its worktree. |
-| `carson adopt <task>` | Makes a task yours: abandoned work, a branch left without a worktree, or the task of an agent that has ended; run by a person in a terminal, also a task whose owner's state is unknown, its files untouched. After the repository's folder has moved, it links the task's worktree back to the repository, whether or not the task was yours already. |
+| `carson adopt <task>` | Makes a task yours: abandoned work, a branch left without a worktree, or the task of an agent that has ended; run by a person in a terminal, also a task whose owner's state is unknown, its files untouched. Only a person in a terminal can register an existing linked checkout with no owner record. Carson verifies its branch and Git directory and never overwrites a record during registration. After the repository's folder has moved, it links the task's worktree back to the repository, whether or not the task was yours already. |
 | `carson --version` | Says which version this is. |
 
 Exit codes: 0 done, as reported; 1 could not finish, and the message says what state things are left in; 2 refused.
@@ -257,7 +257,7 @@ The tests named below pass: `go test` ran all 265 of Carson's tests, in a Linux 
   - 2026-09-13 (session transcript): a worktree made outside Carson held the only copy of a 333-line plan, and nobody knew whose it was.
   - 2026-09-13 (ai#924): another worktree, made outside Carson, had been left with ten uncommitted edits on a base older than May.
 - **Root cause.** Worktrees could be made by several routes, and only Carson records whose they are.
-- **Prevention.** `carson start` makes every worktree, under `~/.worktrees/` and outside every main working tree. Claude Code's worktree hooks, in AGT, send the harness's own tool through `carson start` and `carson remove`.
+- **Prevention.** `carson start` makes every worktree, under `~/.codex/worktrees/<task>/<repository>` when invoked as `carson start --codex-layout <task>` and `~/.worktrees/` otherwise, outside every main working tree. Claude Code's worktree hooks, in AGT, send the harness's own tool through `carson start` and `carson remove`.
 - **Tests.** TestStartMakesTheTaskWorktreeAndItsOwnerRecord, TestStatusWorktreeWithoutOwnerRecord; AGT's hook tests.
 - **Holds.** Partly: a raw `git worktree add` is still open in the gate.
 

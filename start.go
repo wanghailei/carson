@@ -19,6 +19,10 @@ var taskNamePattern = regexp.MustCompile(`^[a-z0-9]+(-[a-z0-9]+)*$`)
 // start starts a task: from the latest main, in a worktree of its own beside the repository, owned by the session running carson.
 // Every refusal comes before any change, and it removes nothing, ever.
 func start(m Machine, args []string) int {
+	codexLayout := len(args) > 0 && args[0] == "--codex-layout"
+	if codexLayout {
+		args = args[1:]
+	}
 	name, err := oneTask(args, "carson start")
 	if err == nil {
 		err = newTaskName(name)
@@ -27,7 +31,7 @@ func start(m Machine, args []string) int {
 		fmt.Fprintln(m.Out, "Not started: "+err.Error())
 		return codeOf(err)
 	}
-	folder, repo, err := m.prepare(name)
+	folder, repo, err := m.prepare(name, codexLayout)
 	if err != nil {
 		fmt.Fprintln(m.Out, "Not started: "+err.Error())
 		return codeOf(err)
@@ -107,7 +111,7 @@ func start(m Machine, args []string) int {
 
 // prepare finds the repository and checks the task can start there: a home for its worktree, not a Pi-managed package clone, a main
 // to start from, a free name, and no folder in the way. It changes nothing.
-func (m Machine) prepare(name string) (string, *repository, error) {
+func (m Machine) prepare(name string, codexLayout bool) (string, *repository, error) {
 	home := m.Env("HOME")
 	if !filepath.IsAbs(home) {
 		return "", nil, refuse(failed, "HOME does not name a folder, so there is no ~/.worktrees to start the task in. Nothing was changed; set HOME to your home folder, then run carson start %s again.", name)
@@ -133,6 +137,14 @@ func (m Machine) prepare(name string) (string, *repository, error) {
 		return "", nil, err
 	}
 	folder := repo.taskFolder(home, name)
+	// Codex attaches a checkout by task and repository. Keep creation and ownership in the same Carson operation.
+	if codexLayout {
+		parent := filepath.Join(home, ".codex", "worktrees", name)
+		if err := noSymlinkParent(home, parent); err != nil {
+			return "", nil, refuse(refused, "cannot verify the Codex task folder %s. Nothing was changed.", parent)
+		}
+		folder = filepath.Join(parent, filepath.Base(repo.top))
+	}
 	if _, err := os.Lstat(folder); err == nil {
 		return "", nil, refuse(refused, "%s already exists, and is not a worktree of this task. Nothing was changed; move that folder out of the way, or choose another name.", folder)
 	}

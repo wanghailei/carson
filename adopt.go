@@ -67,7 +67,7 @@ func (m Machine) takeOver(repo *repository, t task, on string) ([]string, error)
 	case err != nil:
 		return nil, refuse(failed, "the owner record of %s cannot be read (%v); "+settled+".", name, err)
 	case !found:
-		return nil, refuse(refused, "%s was made outside carson, so whose it is cannot be told; "+settled+".", name)
+		return m.registerAtTerminal(t)
 	}
 	me, unobserved := m.ownerRecord(name)
 	if sameOwner(record, me) {
@@ -325,4 +325,28 @@ func (r *repository) adoptedWithoutFolder(t task, previous Record, how string) [
 		return []string{fmt.Sprintf("%s: keep its %s with: carson abandon %s", said, plural(ahead, "commit"), t.branch)}
 	}
 	return []string{fmt.Sprintf("%s, and main holds all its work: remove it with: carson remove %s", said, t.branch)}
+}
+
+// A missing record says nothing about abandonment. Only a person at a terminal can settle it.
+// Recheck both directions of the checkout link before publishing the first record without replacement.
+func (m Machine) registerAtTerminal(t task) ([]string, error) {
+	me, why := m.ownerRecord(t.branch)
+	if me.Harness != "terminal" || !m.AtTerminal {
+		return nil, refuse(refused, "%s was made outside carson, so whose it is cannot be told; "+settled+".", t.branch)
+	}
+	if err := observableOwner(me, why, "carson adopt "+t.branch); err != nil {
+		return nil, err
+	}
+	admin, err := git(t.path, "rev-parse", "--absolute-git-dir")
+	if err != nil || admin != t.admin {
+		return nil, refuse(refused, "cannot verify the worktree of %s. Nothing was changed.", t.branch)
+	}
+	ref, err := git(t.path, "symbolic-ref", "-q", "HEAD")
+	if err != nil || ref != "refs/heads/"+t.branch {
+		return nil, refuse(refused, "the worktree is not on %s. Nothing was changed.", t.branch)
+	}
+	if err := createOwner(t.admin, me); err != nil {
+		return nil, refuse(failed, "could not register %s (%v). No record was replaced.", t.branch, err)
+	}
+	return []string{fmt.Sprintf("Adopted %s at %s by your decision at the terminal. It had no owner record. Its files are unchanged.", t.branch, t.path)}, nil
 }

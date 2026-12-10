@@ -244,13 +244,13 @@ func TestStartUnderCodexFindsTheCodexProcess(t *testing.T) {
 		}{900: {800, "carson"}, 800: {700, "bash"}, 700: {1, "codex"}},
 	}
 	env := environment{"CODEX_THREAD_ID": "019a0f10-aa18-73e7-9fc4-d1b7c9197b0d"}
-	out, code := f.runIn(env, f.local, procs, "start", "fix-login")
+	out, code := f.runIn(env, f.local, procs, "start", "--codex-layout", "fix-login")
 	expectCode(t, code, 0)
 	expectLine(t, out, "Started fix-login from local main at ")
 	if !strings.Contains(out, "owned by Codex session 019a0f10-aa18.") {
 		t.Errorf("unexpected owner in start output:\n%s", out)
 	}
-	record := f.readRecord(f.taskFolder("fix-login"))
+	record := f.readRecord(filepath.Join(f.root, ".codex", "worktrees", "fix-login", "local"))
 	if record.Harness != "codex" || record.Session != "019a0f10-aa18-73e7-9fc4-d1b7c9197b0d" || record.PID != 700 || record.Started != "Wed Sep 30 08:00:00 2026" {
 		t.Errorf("owner record under Codex: %+v", record)
 	}
@@ -1065,4 +1065,40 @@ func TestStartRefusesANameHeldByAnOwnerWhoseStateIsUnknown(t *testing.T) {
 	out, code := f.runIn(inClaude, f.local, claudeRunning, "start", "fix-login")
 	expectCode(t, code, 2)
 	expectLine(t, out, "Not started: fix-login is held by Claude session 154d2d93-app, whose state is unknown (the record names no process). Choose another name; if that session is gone, a person settles it by running carson adopt fix-login in a terminal.")
+}
+
+func TestCodexLayoutRejectsRedirectedTaskFolder(t *testing.T) {
+	f := newFixture(t)
+	root := filepath.Join(f.root, ".codex", "worktrees")
+	if err := os.MkdirAll(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(f.local, filepath.Join(root, "fix-login")); err != nil {
+		t.Fatal(err)
+	}
+	_, code := f.runIn(environment{"CODEX_THREAD_ID": "thread"}, f.local, claudeRunning, "start", "--codex-layout", "fix-login")
+	expectCode(t, code, 2)
+	if f.git(f.local, "branch", "--list", "fix-login") != "" {
+		t.Fatal("branch created")
+	}
+}
+
+func TestCodexLayoutChecksAncestors(t *testing.T) {
+	for _, rel := range []string{".codex", ".codex/worktrees"} {
+		t.Run(rel, func(t *testing.T) {
+			f := newFixture(t)
+			path := filepath.Join(f.root, rel)
+			if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(f.local, path); err != nil {
+				t.Fatal(err)
+			}
+			_, code := f.runIn(environment{"CODEX_THREAD_ID": "thread"}, f.local, claudeRunning, "start", "--codex-layout", "fix-login")
+			expectCode(t, code, 2)
+			if f.git(f.local, "branch", "--list", "fix-login") != "" {
+				t.Fatal("branch created")
+			}
+		})
+	}
 }

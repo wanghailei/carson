@@ -559,3 +559,40 @@ func TestAnUnrecognisedRunnerDoesNotAdoptATaskWhoseOwnerStateIsUnknown(t *testin
 		t.Errorf("the owner record after a refused adoption: %+v", record)
 	}
 }
+
+func TestOnlyAPersonCanRegisterAnUnownedWorktree(t *testing.T) {
+	f := newFixture(t)
+	dir := f.worktree("fix-login")
+	f.write(dir, "draft", "untouched")
+	head := f.git(dir, "rev-parse", "HEAD")
+	_, code := f.atTerminal(environment{"CODEX_THREAD_ID": "thread"}, f.local, claudeRunning, "adopt", "fix-login")
+	expectCode(t, code, 2)
+	_, code = f.runIn(environment{}, f.local, claudeRunning, "adopt", "fix-login")
+	expectCode(t, code, 2)
+	out, code := f.atTerminal(environment{}, f.local, claudeRunning, "adopt", "fix-login")
+	if code != 0 {
+		t.Fatal(out)
+	}
+	if r := f.readRecord(dir); r.Task != "fix-login" || r.Harness != "terminal" || r.PID <= 0 {
+		t.Fatalf("unexpected owner %+v", r)
+	}
+	if f.git(dir, "rev-parse", "HEAD") != head || f.git(dir, "status", "--short") != "?? draft" {
+		t.Fatal("worktree changed")
+	}
+}
+
+func TestRegistrationNeverOverwritesAnEmptyRecord(t *testing.T) {
+	f := newFixture(t)
+	dir := f.worktree("fix-login")
+	path := filepath.Join(f.git(dir, "rev-parse", "--absolute-git-dir"), ownerFile)
+	if err := os.WriteFile(path, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, code := f.atTerminal(environment{}, f.local, claudeRunning, "adopt", "fix-login")
+	if code == 0 {
+		t.Fatal("adopted over existing record")
+	}
+	if b, err := os.ReadFile(path); err != nil || len(b) != 0 {
+		t.Fatal("record changed")
+	}
+}
