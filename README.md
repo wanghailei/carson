@@ -75,14 +75,6 @@ With `mise` installed, build Carson with the latest Go release:
 
 `bin/check` uses the same Go toolchain to check formatting, run vet and run the tests.
 
-### Verified installations
-
-For a deployment with independent proof and review, use a protected TAI installation and a trusted Node executable. Build a separate binary with `bin/build-verified /absolute/path/to/node /absolute/path/to/DEV/bin /new/output/directory`. This preserves ordinary standalone builds. A verified binary applies the check to every repository it manages. Keep the executable, runtime, installation and the choice of executable outside the builder's control.
-
-The recorder and reviewer hold separate Ed25519 private keys. Only their public keys, `recorder.pem` and `reviewer.pem`, belong in DEV/bin. Give only the reviewer write access to its `decisions` directory. The verifier needs read access. Never expose a signing command that accepts arbitrary builder requests under either trusted identity.
-
-When evidence is missing, land reports the exact candidate and the task-local evidence path. Each signer runs `node DEV/bin/landing-record.mjs` with its own key on descriptor 3 and its own observations on standard input. The recorder uses `proof` and the reviewer uses `review /absolute/path/to/brief.md`. The latter reads a JSON object with the signed proof and a verdict covering the SHA-256 digests of the brief and proof body. Prepare the complete range from the reported base to the tip, using `:empty..TIP` for the first commit. A rejected review keeps each open finding on file. The reviewer must retain its ID and original finding and confirm the correction and retest against a new tip. Save the review command's JSON output at the reported path and rerun land. A changed candidate requires new evidence.
-
 ## Scenarios
 
 The real-world damage agents have done while working in shared git repositories. Carson exists to stop each of these from happening again.
