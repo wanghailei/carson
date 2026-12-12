@@ -43,7 +43,7 @@ func start(m Machine, args []string) int {
 		fmt.Fprintln(m.Out, "Not started: "+err.Error())
 		return codeOf(err)
 	}
-	notes, err := repo.latestMain(name)
+	notes, err := repo.syncForStart(m, name)
 	for _, note := range notes {
 		fmt.Fprintln(m.Out, note)
 	}
@@ -461,11 +461,15 @@ func (r *repository) inTheWay(target string) ([]string, error) {
 			return nil, err
 		}
 	}
-	changed, err := git(r.top, arriving...)
+	return filesInWay(r.top, arriving, unchanged)
+}
+
+func filesInWay(dir string, arriving []string, unchanged map[string]bool) ([]string, error) {
+	changed, err := git(dir, arriving...)
 	if err != nil {
 		return nil, err
 	}
-	held, err := git(r.top, "--no-optional-locks", "status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=all")
+	held, err := git(dir, "--no-optional-locks", "status", "--porcelain", "-z", "--ignored=matching", "--untracked-files=all")
 	if err != nil {
 		return nil, err
 	}
@@ -507,10 +511,10 @@ func (r *repository) inTheWay(target string) ([]string, error) {
 			continue
 		}
 		item := path + " (" + kind
-		if info, err := os.Stat(filepath.Join(r.top, path)); err == nil {
+		if info, err := os.Stat(filepath.Join(dir, path)); err == nil {
 			item += ", changed " + info.ModTime().Format("15:04")
 		} else if statPath != path {
-			if info, err := os.Stat(filepath.Join(r.top, statPath)); err == nil {
+			if info, err := os.Stat(filepath.Join(dir, statPath)); err == nil {
 				item += ", changed " + info.ModTime().Format("15:04")
 			}
 		}
@@ -740,4 +744,22 @@ func isHex(text string) bool {
 		}
 	}
 	return len(text) > 0
+}
+
+// In verified installations start and land must agree on the base until the
+// approved tip is installed. Take the lock before fetching or reading refs.
+func (r *repository) syncForStart(m Machine, name string) ([]string, error) {
+	if m.verify == nil || r.remote == "" {
+		return r.latestMain(name)
+	}
+	release, note, err := r.lockLanding(m, name)
+	if err != nil {
+		return nil, refuse(codeOf(err), "%s", strings.ReplaceAll(err.Error(), "carson land "+name, "carson start "+name))
+	}
+	defer release()
+	notes, err := r.latestMain(name)
+	if note != "" {
+		notes = append([]string{note}, notes...)
+	}
+	return notes, err
 }

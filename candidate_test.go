@@ -68,3 +68,39 @@ func TestLandingRechecksTheExactCandidateUnderLock(t *testing.T) {
 		})
 	}
 }
+
+func TestVerificationExcludesStartSync(t *testing.T) {
+	f := newFixture(t)
+	base := f.short(f.local, "main")
+	dir := f.startTask("work")
+	f.commit(dir, "workfile")
+	var out bytes.Buffer
+	m := Machine{Dir: f.local, Env: environment{"HOME": f.root, "CLAUDE_CODE_SESSION_ID": inClaude["CLAUDE_CODE_SESSION_ID"], "CLAUDE_PID": "4121"}.get, Out: &out, Processes: claudeRunning, PID: 900}
+	m.verify = func(c candidate) error {
+		f.otherMachine()
+		if Main([]string{"start", "concurrent"}, m) == done || f.short(f.local, "main") != base || !strings.Contains(out.String(), "carson start concurrent") {
+			t.Fatalf("start ran during verification: %s", out.String())
+		}
+		return errors.New("stop")
+	}
+	if Main([]string{"land", "work"}, m) != refused || f.short(f.local, "main") != base || !strings.Contains(out.String(), "carson start concurrent") {
+		t.Fatal(out.String())
+	}
+}
+
+func TestRemoteJoinPreservesIgnoredFiles(t *testing.T) {
+	f := newFixture(t)
+	dir := f.startTask("work")
+	f.commit(dir, "workfile")
+	f.write(f.local, ".git/info/exclude", "private.txt\n")
+	f.write(dir, "private.txt", "preserve me")
+	other := f.otherClone()
+	f.commit(other, "private.txt")
+	f.git(other, "push", "-q", "origin", "main")
+	var out bytes.Buffer
+	m := Machine{Dir: dir, Env: inClaude.get, Out: &out, Processes: claudeRunning, PID: 900, verify: func(candidate) error { return errors.New("not approved") }}
+	Main([]string{"land", "work"}, m)
+	if data, err := os.ReadFile(filepath.Join(dir, "private.txt")); err != nil || string(data) != "preserve me" {
+		t.Fatal(out.String())
+	}
+}

@@ -67,6 +67,7 @@ func (g *landing) candidate(m Machine, record Record, tip string) (candidate, er
 // delegates acceptance. Neither a checkout nor an environment variable
 // can select the verifier or turn it off at invocation time.
 var landingVerifier string
+var verifierRuntime string
 
 func verifyEvidence(c candidate) error {
 	if !filepath.IsAbs(landingVerifier) {
@@ -98,6 +99,12 @@ func verifyEvidence(c candidate) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	command := exec.CommandContext(ctx, landingVerifier)
+	if verifierRuntime != "" {
+		if !filepath.IsAbs(verifierRuntime) {
+			return errors.New("the installed runtime path must be absolute")
+		}
+		command = exec.CommandContext(ctx, verifierRuntime, landingVerifier)
+	}
 	command.Dir = "/"
 	command.Env = []string{"PATH=/usr/bin:/bin"}
 	command.Stdin = bytes.NewReader(request)

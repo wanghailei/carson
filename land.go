@@ -200,6 +200,26 @@ func (r *repository) landTask(m Machine, t task, record Record, interrupted cont
 		}
 		return g.stop(refused, "%s has no commits that main lacks: its tip, %s, is %s; remove it with: carson remove %s (from outside its worktree)", t.branch, r.short(t.branch), where, t.branch)
 	}
+	// A non-fast-forward merge can overwrite ignored paths even with
+	// --no-overwrite-ignore. Inspect the task before either integration.
+	if m.verify != nil {
+		var sources []string
+		if !r.noMainYet() {
+			sources = append(sources, "refs/heads/main")
+		}
+		if joinRemote {
+			sources = append(sources, "refs/remotes/"+r.remote+"/main")
+		}
+		for _, source := range sources {
+			held, err := filesInWay(t.path, []string{"diff", "--name-only", "--no-renames", "-z", "HEAD", source}, nil)
+			if err != nil {
+				return g.stop(failed, "could not check task files before integration (%s).", reason(err))
+			}
+			if len(held) > 0 {
+				return g.stop(refused, "integration could overwrite task files: %s.", strings.Join(held, ", "))
+			}
+		}
+	}
 	if said, code, ok := g.bringTaskUpToMain(); !ok {
 		return said, code
 	}
@@ -460,7 +480,7 @@ func (g *landing) bringTaskUpToMain() ([]string, int, bool) {
 	if merges == "" {
 		return g.rebase()
 	}
-	if said, code, ok := g.run(step{name: "merge", doing: "merging main (" + r.short("main") + ")", command: "git merge main", args: []string{"merge", "-q", "--no-edit", "main"}}); !ok {
+	if said, code, ok := g.run(step{name: "merge", doing: "merging main (" + r.short("main") + ")", command: "git merge main", args: []string{"merge", "-q", "--no-overwrite-ignore", "--no-edit", "main"}}); !ok {
 		return said, code, false
 	}
 	g.update = "with main merged in"
@@ -550,7 +570,7 @@ func (g *landing) joinGitHub() ([]string, int, bool) {
 		g.note("%s already carries GitHub's main.", g.task.branch)
 		return nil, 0, true
 	}
-	operation := step{name: "merge", doing: "merging GitHub's main (" + g.repo.short("refs/remotes/"+tracking) + ")", command: "git merge " + tracking, args: []string{"merge", "-q", "--no-edit", "refs/remotes/" + tracking}}
+	operation := step{name: "merge", doing: "merging GitHub's main (" + g.repo.short("refs/remotes/"+tracking) + ")", command: "git merge " + tracking, args: []string{"merge", "-q", "--no-overwrite-ignore", "--no-edit", "refs/remotes/" + tracking}}
 	if said, code, ok := g.run(operation); !ok {
 		return said, code, false
 	}
