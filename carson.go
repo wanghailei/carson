@@ -44,6 +44,7 @@ func codeOf(err error) int {
 // Machine is what one run of carson sees of the world: the folder it runs in, where it writes, its environment, carson's own process
 // and the machine's processes. Tests give it a machine of their own.
 type Machine struct {
+	verify    func(candidate) error
 	Dir       string
 	Out       io.Writer
 	Env       func(string) string
@@ -56,7 +57,11 @@ type Machine struct {
 
 // ThisMachine is the machine carson runs on, as the command sees it.
 func ThisMachine(dir string, out io.Writer) Machine {
-	return Machine{Dir: dir, Out: out, Env: os.Getenv, PID: os.Getpid(), Processes: PS{}, AtTerminal: atTerminal(os.Stdin, os.Stdout)}
+	m := Machine{Dir: dir, Out: out, Env: os.Getenv, PID: os.Getpid(), Processes: PS{}, AtTerminal: atTerminal(os.Stdin, os.Stdout)}
+	if landingVerifier != "" {
+		m.verify = verifyEvidence
+	}
+	return m
 }
 
 const usage = `carson start <task>     start a task in its own worktree, from the latest main

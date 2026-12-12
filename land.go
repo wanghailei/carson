@@ -101,15 +101,16 @@ func sharesConversation(a, b Record) bool {
 
 // landing is one landing under way: what carson has done to the task so far, so every refusal says the state the task is left in.
 type landing struct {
-	repo       *repository
-	task       task
-	original   string   // the task's commit before carson touched it
-	githubMain string   // GitHub's answer for its main, as ls-remote gives it; "" when GitHub has none
-	commits    int      // the commits the task holds that main lacks
-	update     string   // how it was brought up to main: "rebased onto main", "with main merged in", or ""
-	joined     bool     // GitHub's main merged in
-	empty      []string // the commits of the task's, about to land, that change nothing, to be named once they have landed
-	said       []string
+	repo        *repository
+	task        task
+	original    string // the task's commit before carson touched it
+	remoteAhead bool
+	githubMain  string   // GitHub's answer for its main, as ls-remote gives it; "" when GitHub has none
+	commits     int      // the commits the task holds that main lacks
+	update      string   // how it was brought up to main: "rebased onto main", "with main merged in", or ""
+	joined      bool     // GitHub's main merged in
+	empty       []string // the commits of the task's, about to land, that change nothing, to be named once they have landed
+	said        []string
 }
 
 // state says what the task holds now: "fix-login still holds its 2 commits, now rebased onto main (it was at 1a2b3c4 before carson)".
@@ -178,7 +179,7 @@ func (r *repository) landTask(m Machine, t task, record Record, interrupted cont
 	}
 	stopped := func() bool { return interrupted.Err() != nil }
 
-	diverged, finished, code := g.bringMainCurrent(m)
+	joinRemote, finished, code := g.bringMainCurrent(m)
 	if finished {
 		return g.said, code
 	}
@@ -190,7 +191,7 @@ func (r *repository) landTask(m Machine, t task, record Record, interrupted cont
 	}
 	// A task already on local main lands only to join a GitHub that moved on meanwhile (a retry after a failed push).
 	alreadyLanded := g.commits == 0
-	if alreadyLanded && !diverged {
+	if alreadyLanded && !joinRemote {
 		where := "on main"
 		if r.remote != "" {
 			if _, err := git(r.top, "merge-base", "--is-ancestor", t.branch, "refs/remotes/"+r.remote+"/main"); err == nil {
@@ -205,12 +206,12 @@ func (r *repository) landTask(m Machine, t task, record Record, interrupted cont
 	if stopped() {
 		return g.stop(failed, "interrupted while bringing %s up to main. %s. Run carson land %s again.", t.branch, g.state(), t.branch)
 	}
-	if diverged {
+	if joinRemote {
 		carried := len(g.said)
 		if said, code, ok := g.joinGitHub(); !ok {
 			return said, code
 		}
-		if len(g.said) == carried {
+		if len(g.said) == carried && !g.remoteAhead {
 			g.note("GitHub's main had diverged; its commits are merged into %s first.", t.branch)
 		}
 	}
@@ -227,6 +228,24 @@ func (r *repository) landTask(m Machine, t task, record Record, interrupted cont
 	// What changes nothing is read from what lands, not from the rebase, so a run again after a refusal that followed it names it too.
 	if g.empty, err = r.changingNothing(tip); err != nil {
 		return g.stop(failed, "which of %s's commits change nothing cannot be read (%s). %s. Run carson land %s again once that is cleared.", t.branch, reason(err), g.state(), t.branch)
+	}
+	// Synchronisation can replace the reviewed commit. Ask about the final
+	// pair under the landing lock, then check it again after the reply.
+	if m.verify != nil {
+		c, err := g.candidate(m, record, tip)
+		if err != nil {
+			return g.stop(refused, "%s", err)
+		}
+		if err := m.verify(c); err != nil {
+			return g.stop(refused, "%s", err)
+		}
+		current, err := g.candidate(m, record, tip)
+		if err != nil || c != current {
+			return g.stop(refused, "the candidate changed during verification. Repeat the proof and independent review.")
+		}
+		if stopped() {
+			return g.stop(failed, "interrupted before moving main. %s.", g.state())
+		}
 	}
 	if said, code, ok := g.fastForward(tip); !ok {
 		if stopped() {
@@ -347,7 +366,7 @@ func operationInProgress(gitdir, where, then string) error {
 
 // bringMainCurrent brings local main current for the landing: landed work GitHub lacks is pushed first — and when the task was all it
 // lacked, the landing is finished; GitHub's commits come in by fast-forward; a divergence is returned, for the task to join.
-func (g *landing) bringMainCurrent(m Machine) (diverged, finished bool, code int) {
+func (g *landing) bringMainCurrent(m Machine) (joinRemote, finished bool, code int) {
 	r := g.repo
 	// GitHub with no main has nothing to bring in; the landing's push gives it one.
 	if r.remote == "" || g.githubMain == "" {
@@ -386,6 +405,13 @@ func (g *landing) bringMainCurrent(m Machine) (diverged, finished bool, code int
 		}
 		g.note("Pushed %s of local main that GitHub lacked; GitHub's main is now %s.", plural(ahead, "commit"), now)
 	case behind > 0:
+		// In a verified landing, carry the fetched work in the task first.
+		// This leaves main and its index untouched if the new tip lacks proof.
+		if m.verify != nil {
+			g.note("GitHub's main is ahead. Integrating its commits in %s before verification.", g.task.branch)
+			g.remoteAhead = true
+			return true, false, done
+		}
 		inTheWay, err := r.forwardMain(tracking)
 		if len(inTheWay) > 0 {
 			g.said, code = g.stop(refused, "bringing local main forward would overwrite what the main working tree holds in %s. carson did not touch them and cannot tell whose they are. %s. Ask a person whose they are; once they are out of the main working tree, run carson land %s again.", strings.Join(inTheWay, ", "), g.state(), g.task.branch)
