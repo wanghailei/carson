@@ -104,3 +104,31 @@ func TestRemoteJoinPreservesIgnoredFiles(t *testing.T) {
 		t.Fatal(out.String())
 	}
 }
+
+func TestAdoptionPreservesFindingsButChangesSignerBinding(t *testing.T) {
+	f := newFixture(t)
+	dir := f.otherSession("work")
+	original := f.readRecord(dir)
+	f.commit(dir, "file")
+	intermediate := environment{"CLAUDE_CODE_SESSION_ID": "intermediate", "CLAUDE_PID": "6000"}
+	if out, code := f.runIn(intermediate, f.local, stranger{6000: "Wed Sep 30 08:00:00 2026"}, "adopt", "work"); code != done {
+		t.Fatal(out)
+	}
+	out, code := f.adopt(claudeRunning, "work")
+	if code != done {
+		t.Fatal(out)
+	}
+	var log bytes.Buffer
+	seen := false
+	m := Machine{Dir: dir, Env: inClaude.get, Out: &log, Processes: claudeRunning, PID: 900}
+	m.verify = func(c candidate) error {
+		seen = true
+		if len(c.EarlierBuilders) != 2 || c.EarlierBuilders[0] != original.Session || c.EarlierBuilders[1] != "intermediate" || !c.Created.Equal(original.Created) || c.Builder == original.Session || c.Builder != f.readRecord(dir).Session {
+			t.Fatalf("journal lost or signer unchanged: %+v", c)
+		}
+		return errors.New("stop")
+	}
+	if Main([]string{"land", "work"}, m) != refused || !seen {
+		t.Fatal(log.String())
+	}
+}

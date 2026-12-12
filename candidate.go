@@ -18,13 +18,15 @@ import (
 // The creation time distinguishes a new task from an old one with the same
 // branch name. The administrative directory is local, never part of the proof.
 type candidate struct {
-	Repository string    `json:"repository"`
-	Task       string    `json:"task"`
-	Base       string    `json:"base"`
-	Tip        string    `json:"tip"`
-	Builder    string    `json:"builder"`
-	Created    time.Time `json:"created"`
-	admin      string
+	Repository      string    `json:"repository"`
+	Task            string    `json:"task"`
+	Base            string    `json:"base"`
+	Tip             string    `json:"tip"`
+	Builder         string    `json:"builder"`
+	Created         time.Time `json:"created"`
+	OwnerSince      time.Time `json:"ownerSince"`
+	EarlierBuilders []string  `json:"earlierBuilders,omitempty"`
+	admin           string
 }
 
 func (g *landing) candidate(m Machine, record Record, tip string) (candidate, error) {
@@ -56,11 +58,24 @@ func (g *landing) candidate(m Machine, record Record, tip string) (candidate, er
 			return candidate{}, errors.New("local main moved. Update the task and repeat verification.")
 		}
 	}
-	builder := current.Session
-	if current.Harness == "terminal" {
-		builder = fmt.Sprintf("terminal:%d:%s", current.PID, current.Started)
+	var earlier []string
+	for _, owner := range current.Previous {
+		earlier = append(earlier, builderIdentity(owner))
 	}
-	return candidate{Repository: g.repo.top, Task: t.branch, Base: base, Tip: tip, Builder: builder, Created: current.Created, admin: t.admin}, nil
+	// Adoption changes the reviewer exclusion and invalidates prior proof,
+	// but must not start a fresh history of findings for the same task.
+	created := current.Created
+	if len(current.Previous) > 0 {
+		created = current.Previous[0].Created
+	}
+	return candidate{Repository: g.repo.top, Task: t.branch, Base: base, Tip: tip, Builder: builderIdentity(current), EarlierBuilders: earlier, Created: created, admin: t.admin, OwnerSince: current.Created}, nil
+}
+
+func builderIdentity(owner Record) string {
+	if owner.Harness == "terminal" {
+		return fmt.Sprintf("terminal:%d:%s", owner.PID, owner.Started)
+	}
+	return owner.Session
 }
 
 // Only an installation built with -X main.landingVerifier=/absolute/path

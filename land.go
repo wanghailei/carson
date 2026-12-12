@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -260,7 +261,7 @@ func (r *repository) landTask(m Machine, t task, record Record, interrupted cont
 			return g.stop(refused, "%s", err)
 		}
 		current, err := g.candidate(m, record, tip)
-		if err != nil || c != current {
+		if err != nil || !reflect.DeepEqual(c, current) {
 			return g.stop(refused, "the candidate changed during verification. Repeat the proof and independent review.")
 		}
 		if stopped() {
